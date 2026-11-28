@@ -1,0 +1,371 @@
+import crypto from 'node:crypto';
+import type { Response } from 'express';
+import type { Prisma, Role } from '@prisma/client';
+import type { AuthRequest } from '../middleware/auth.js';
+import { prisma } from '../db.js';
+import { HttpError } from '../lib/errors.js';
+import { audit } from '../lib/audit.js';
+import { accountAgeDays, screenText } from '../lib/contentFilter.js';
+import { ageOn } from '../lib/age.js';
+import { uniqueSlug, slugify } from '../lib/slug.js';
+
+type Actor = { id: string; role: Role; created_at: Date; membership_status: string; email_verified: boolean; suspended_until: Date | null };
+type ClassData = {
+  title: string;
+  description: string;
+  level?: string | null;
+  capacity?: number;
+  status?: 'draft' | 'open' | 'closed';
+  starts_on?: string | null;
+  ends_on?: string | null;
+};
+type SessionData = {
+  starts_at?: string;
+  ends_at?: string;
+  meeting_url?: string | null;
+  notes?: string | null;
+  second_person_id?: string | null;
+};
+
+const actorFor = async (userId: string | undefined): Promise<Actor> => {
+  const actor = userId
+    ? await prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, role: true, created_at: true, membership_status: true, email_verified: true, suspended_until: true },
+      })
+    : null;
+  if (!actor) throw new HttpError(401, 'UNAUTHORIZED', 'Unauthorized');
+  if (actor.suspended_until && actor.suspended_until > new Date()) {
+    throw new HttpError(403, 'ACCOUNT_SUSPENDED', 'A suspended account cannot manage classes');
+  }
+  if (actor.role === 'tutor' && (actor.membership_status !== 'active' || !actor.email_verified)) {
+    throw new HttpError(403, 'MEMBERSHIP_INACTIVE', 'An active, verified tutor account is required');
+  }
+  return actor;
+};
+
+const screenClassContent = (actor: Actor, values: { title?: string; description?: string }) => {
+  for (const text of [values.title, values.description]) {
+    if (text === undefined) continue;
+    const result = screenText(text, { accountAgeDays: accountAgeDays(actor.created_at) });
+    if (!result.ok) throw new HttpError(400, result.code, result.message);
+  }
+};
+
+const classById = async (id: string) => {
+  const row = await prisma.class.findUnique({
+    where: { id },
+    include: { tutor: { select: { id: true, username: true } } },
+  });
+  if (!row) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+  return row;
+};
+
+const assertCanRead = (actor: Actor, tutorId: string) => {
+  if (actor.role === 'tutor' && actor.id !== tutorId) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+};
+
+const assertCanManage = (actor: Actor, tutorId: string) => {
+  if (actor.role === 'tutor' && actor.id !== tutorId) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+};
+
+const assertNotArchived = (status: string) => {
+  if (status === 'archived') throw new HttpError(409, 'CLASS_ARCHIVED', 'Archived classes cannot be changed');
+};
+
+const joinCode = () => crypto.randomBytes(32).toString('base64url');
+
+const screenSession = (actor: Actor, body: SessionData) => {
+  if (body.notes) {
+    const result = screenText(body.notes, { accountAgeDays: accountAgeDays(actor.created_at) });
+    if (!result.ok) throw new HttpError(400, result.code, result.message);
+  }
+};
+
+const isUnder18 = (birthDate: Date | null, at: Date) => !birthDate || ageOn(birthDate, at) < 18;
+
+export const listClasses = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const classes = await prisma.class.findMany({
+    where: actor.role === 'tutor' ? { tutor_id: actor.id } : undefined,
+    include: { tutor: { select: { id: true, username: true } } },
+    orderBy: { created_at: 'desc' },
+  });
+  res.json({
+    items: classes.map((row) => {
+      if (actor.role === 'moderator') {
+        const { join_code: _joinCode, ...safe } = row;
+        return safe;
+      }
+      return row;
+    }),
+  });
+};
+
+export const getClass = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const row = await classById(String(req.params.id));
+  assertCanRead(actor, row.tutor_id);
+  if (actor.role === 'moderator') {
+    const { join_code: _joinCode, ...safe } = row;
+    res.json(safe);
+    return;
+  }
+  res.json(row);
+};
+
+export const createClass = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const body = req.body as ClassData;
+  screenClassContent(actor, body);
+  const baseSlug = slugify(body.title) || 'class';
+  const slug = await uniqueSlug(baseSlug, async (candidate) =>
+    Boolean(await prisma.class.findUnique({ where: { slug: candidate }, select: { id: true } }))
+  );
+  const status = body.status ?? 'draft';
+  const row = await prisma.$transaction(async (tx) => {
+    const created = await tx.class.create({
+      data: {
+        tutor_id: actor.id,
+        title: body.title,
+        description: body.description,
+        slug,
+        level: body.level ?? null,
+        capacity: body.capacity ?? 30,
+        status,
+        join_code: status === 'open' ? joinCode() : null,
+        starts_on: body.starts_on ? new Date(`${body.starts_on}T00:00:00.000Z`) : null,
+        ends_on: body.ends_on ? new Date(`${body.ends_on}T00:00:00.000Z`) : null,
+      },
+      include: { tutor: { select: { id: true, username: true } } },
+    });
+    await audit(actor.id, 'class.create', { type: 'class', id: created.id }, undefined, tx);
+    return created;
+  });
+  res.status(201).json(row);
+};
+
+export const updateClass = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const id = String(req.params.id);
+  const current = await classById(id);
+  assertCanManage(actor, current.tutor_id);
+  const body = req.body as Partial<ClassData>;
+  screenClassContent(actor, body);
+  const row = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM classes WHERE id = ${id} FOR UPDATE`;
+    const latest = await tx.class.findUnique({ where: { id }, select: { starts_on: true, ends_on: true, status: true, join_code: true } });
+    if (!latest) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+    assertNotArchived(latest.status);
+    const startsOn = body.starts_on === undefined ? latest.starts_on : body.starts_on ? new Date(`${body.starts_on}T00:00:00.000Z`) : null;
+    const endsOn = body.ends_on === undefined ? latest.ends_on : body.ends_on ? new Date(`${body.ends_on}T00:00:00.000Z`) : null;
+    if (startsOn && endsOn && endsOn < startsOn) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'The end date must not be before the start date');
+    }
+    if (body.capacity !== undefined) {
+      const activeEnrollments = await tx.enrollment.count({ where: { class_id: id, status: 'active' } });
+      if (body.capacity < activeEnrollments) throw new HttpError(409, 'CAPACITY_TOO_LOW', 'Capacity cannot be lower than the active enrollment count');
+    }
+    const status = body.status ?? latest.status;
+    const updated = await tx.class.update({
+      where: { id },
+      data: {
+        ...(body.title !== undefined && { title: body.title }),
+        ...(body.description !== undefined && { description: body.description }),
+        ...(body.level !== undefined && { level: body.level }),
+        ...(body.capacity !== undefined && { capacity: body.capacity }),
+        ...(body.starts_on !== undefined && { starts_on: startsOn }),
+        ...(body.ends_on !== undefined && { ends_on: endsOn }),
+        ...(body.status !== undefined && { status }),
+        ...(status !== 'open' && { join_code: null }),
+        ...(status === 'open' && (latest.status !== 'open' || !latest.join_code) && { join_code: joinCode() }),
+      },
+      include: { tutor: { select: { id: true, username: true } } },
+    });
+    await audit(actor.id, 'class.update', { type: 'class', id }, undefined, tx);
+    return updated;
+  });
+  res.json(row);
+};
+
+export const archiveClass = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const id = String(req.params.id);
+  const current = await classById(id);
+  assertCanManage(actor, current.tutor_id);
+  const row = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM classes WHERE id = ${id} FOR UPDATE`;
+    const latest = await tx.class.findUnique({ where: { id }, select: { status: true } });
+    if (!latest) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+    assertNotArchived(latest.status);
+    const archived = await tx.class.update({ where: { id }, data: { status: 'archived', join_code: null } });
+    await audit(actor.id, 'class.archive', { type: 'class', id }, undefined, tx);
+    return archived;
+  });
+  res.json({ id: row.id, status: row.status });
+};
+
+export const regenerateJoinCode = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const id = String(req.params.id);
+  const current = await classById(id);
+  assertCanManage(actor, current.tutor_id);
+  const code = joinCode();
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM classes WHERE id = ${id} FOR UPDATE`;
+    const latest = await tx.class.findUnique({ where: { id }, select: { status: true } });
+    if (!latest) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+    assertNotArchived(latest.status);
+    if (latest.status === 'draft') throw new HttpError(409, 'CLASS_NOT_OPEN', 'Open the class before generating a join code');
+    await tx.class.update({ where: { id }, data: { join_code: code } });
+    await audit(actor.id, 'class.join_code.rotate', { type: 'class', id }, undefined, tx);
+  });
+  res.json({ id, join_code: code });
+};
+
+const classForSessionAccess = async (actor: Actor, id: string, manage: boolean) => {
+  const row = await classById(id);
+  if (manage) assertCanManage(actor, row.tutor_id);
+  else assertCanRead(actor, row.tutor_id);
+  if (manage) assertNotArchived(row.status);
+  return row;
+};
+
+const validateSessionSafeguarding = async (
+  tx: Prisma.TransactionClient,
+  classId: string,
+  sessionStart: Date,
+  secondPersonId: string | null | undefined
+): Promise<void> => {
+  const row = await tx.class.findUnique({
+    where: { id: classId },
+    select: {
+      tutor_id: true,
+      tutor: { select: { birth_date: true } },
+      enrollments: { where: { status: 'active' }, select: { user: { select: { birth_date: true } } } },
+    },
+  });
+  if (!row) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+  const adultTutor = !row.tutor.birth_date || !isUnder18(row.tutor.birth_date, sessionStart);
+  const hasMinor = row.enrollments.some(({ user }) => isUnder18(user.birth_date, sessionStart));
+  const required = adultTutor && hasMinor;
+  if (required && !secondPersonId) {
+    throw new HttpError(400, 'SECOND_PERSON_REQUIRED', 'An eligible second person must be designated for this session');
+  }
+  if (!secondPersonId) return;
+
+  const second = await tx.user.findUnique({
+    where: { id: secondPersonId },
+    select: { id: true, role: true, birth_date: true, membership_status: true, email_verified: true, suspended_until: true, safeguarding_cleared_at: true },
+  });
+  if (
+    !second ||
+    second.id === row.tutor_id ||
+    !['tutor', 'moderator', 'admin'].includes(second.role) ||
+    !second.birth_date ||
+    isUnder18(second.birth_date, sessionStart) ||
+    second.membership_status !== 'active' ||
+    !second.email_verified ||
+    (second.suspended_until && second.suspended_until > new Date()) ||
+    (second.role === 'tutor' && !second.safeguarding_cleared_at)
+  ) {
+    throw new HttpError(400, 'SECOND_PERSON_INVALID', 'The second person must be a different active, verified adult tutor cleared for safeguarding, moderator, or admin');
+  }
+  // ClassSession stores designation only; it cannot confirm that the second person was physically present.
+};
+
+export const listSessions = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const classId = String(req.params.id);
+  await classForSessionAccess(actor, classId, false);
+  const items = await prisma.classSession.findMany({ where: { class_id: classId }, orderBy: { starts_at: 'asc' } });
+  res.json({ items });
+};
+
+export const createSession = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const classId = String(req.params.id);
+  const row = await classForSessionAccess(actor, classId, true);
+  const body = req.body as SessionData & { starts_at: string; ends_at: string };
+  screenSession(actor, body);
+  const startsAt = new Date(body.starts_at);
+  const endsAt = new Date(body.ends_at);
+  if (endsAt <= startsAt) throw new HttpError(400, 'VALIDATION_ERROR', 'The session must end after it starts');
+  const session = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM classes WHERE id = ${row.id} FOR UPDATE`;
+    const latestClass = await tx.class.findUnique({ where: { id: row.id }, select: { status: true } });
+    if (!latestClass) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+    assertNotArchived(latestClass.status);
+    await validateSessionSafeguarding(tx, classId, startsAt, body.second_person_id);
+    const created = await tx.classSession.create({
+      data: {
+        class_id: row.id,
+        starts_at: startsAt,
+        ends_at: endsAt,
+        meeting_url: body.meeting_url ?? null,
+        notes: body.notes ?? null,
+        second_person_id: body.second_person_id ?? null,
+      },
+    });
+    await audit(actor.id, 'class.session.create', { type: 'class_session', id: created.id }, undefined, tx);
+    return created;
+  });
+  res.status(201).json(session);
+};
+
+export const updateSession = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const classId = String(req.params.id);
+  await classForSessionAccess(actor, classId, true);
+  const sessionId = String(req.params.sessionId);
+  const body = req.body as SessionData;
+  screenSession(actor, body);
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM classes WHERE id = ${classId} FOR UPDATE`;
+    const latestClass = await tx.class.findUnique({ where: { id: classId }, select: { status: true } });
+    if (!latestClass) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+    assertNotArchived(latestClass.status);
+    const current = await tx.classSession.findFirst({ where: { id: sessionId, class_id: classId } });
+    if (!current) throw new HttpError(404, 'NOT_FOUND', 'Session not found');
+    const startsAt = body.starts_at ? new Date(body.starts_at) : current.starts_at;
+    const endsAt = body.ends_at ? new Date(body.ends_at) : current.ends_at;
+    if (endsAt <= startsAt) throw new HttpError(400, 'VALIDATION_ERROR', 'The session must end after it starts');
+    const secondPersonId = body.second_person_id === undefined ? current.second_person_id : body.second_person_id;
+    await validateSessionSafeguarding(tx, classId, startsAt, secondPersonId);
+    const saved = await tx.classSession.update({
+      where: { id: sessionId },
+      data: {
+        ...(body.starts_at !== undefined && { starts_at: startsAt }),
+        ...(body.ends_at !== undefined && { ends_at: endsAt }),
+        ...(body.meeting_url !== undefined && { meeting_url: body.meeting_url }),
+        ...(body.notes !== undefined && { notes: body.notes }),
+        ...(body.second_person_id !== undefined && { second_person_id: body.second_person_id }),
+      },
+    });
+    await audit(actor.id, 'class.session.update', { type: 'class_session', id: saved.id }, undefined, tx);
+    return saved;
+  });
+  res.json(updated);
+};
+
+export const deleteSession = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const classId = String(req.params.id);
+  await classForSessionAccess(actor, classId, true);
+  const sessionId = String(req.params.sessionId);
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM classes WHERE id = ${classId} FOR UPDATE`;
+    const latestClass = await tx.class.findUnique({ where: { id: classId }, select: { status: true } });
+    if (!latestClass) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+    assertNotArchived(latestClass.status);
+    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM class_sessions WHERE id = ${sessionId} AND class_id = ${classId} FOR UPDATE`;
+    if (locked.length === 0) return 'missing' as const;
+    if (await tx.attendance.count({ where: { session_id: sessionId } })) return 'has_attendance' as const;
+    await tx.classSession.delete({ where: { id: sessionId } });
+    await audit(actor.id, 'class.session.delete', { type: 'class_session', id: sessionId }, undefined, tx);
+    return 'deleted' as const;
+  });
+  if (result === 'missing') throw new HttpError(404, 'NOT_FOUND', 'Session not found');
+  if (result === 'has_attendance') throw new HttpError(409, 'SESSION_HAS_ATTENDANCE', 'A session with attendance cannot be deleted');
+  res.json({ id: sessionId, deleted: true });
+};

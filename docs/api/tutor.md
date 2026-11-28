@@ -1,0 +1,60 @@
+# Tutor classes API
+
+Owner issue: #20   Status: built
+
+## Access
+`tutor.classes.manage` is available to tutors and admins. Tutors can only manage their own classes; admins can manage all classes. `tutor.classes.read` is available to tutors, moderators, and admins. Tutors see their own classes; moderators and admins can read all classes. Suspended accounts cannot access these routes.
+
+Browser clients use the API at `/api/v1/tutor/*`. Configure both `https://tutors.teenovatex.org` and `https://app.teenovatex.org` in the API's comma-separated `FRONTEND_URL` CORS allow-list.
+
+## Routes
+
+### `POST /api/v1/tutor/classes`
+- Access: tutor or admin
+- Body: `{ "title": "Design basics", "description": "A beginner-friendly design class", "status": "draft", "capacity": 30 }`
+- 201: class object, including `id`, `title`, `description`, `status`, and `join_code`. A URL-safe cryptographically random `join_code` is generated when created open or changed from draft/closed to open.
+- Errors: `VALIDATION_ERROR`, filter codes (`PERSONAL_INFO`, `OFF_PLATFORM`, `ABUSIVE_LANGUAGE`, `SELF_HARM`, `LINKS_NOT_ALLOWED`)
+- Audit: `class.create`
+
+### `GET /api/v1/tutor/classes` and `GET /api/v1/tutor/classes/:id`
+- Access: tutor, moderator, or admin; tutors only see their own classes. Moderators do not receive join codes.
+- 200 list: `{ "items": [<class>] }`; detail: `<class>`.
+- Errors: `NOT_FOUND`
+
+### `PATCH /api/v1/tutor/classes/:id`
+- Access: owner tutor or admin
+- Fields: `title`, `description`, `level`, `capacity`, `status`, `starts_on`, `ends_on`
+- 200: updated class object. Closing or archiving a class clears its join code; reopening it generates a new code.
+- Errors: `VALIDATION_ERROR`, `CAPACITY_TOO_LOW`, and content-filter codes.
+- Audit: `class.update`
+
+### `DELETE /api/v1/tutor/classes/:id`
+- Access: owner tutor or admin
+- Archives the class without deleting its records.
+- 200: `{ "id": "<class-id>", "status": "archived" }`
+- Audit: `class.archive`
+
+### `POST /api/v1/tutor/classes/:id/join-code/regenerate`
+- Access: owner tutor or admin; class must not be draft or archived.
+- 200: `{ "id": "class-id", "join_code": "..." }`
+- Errors: `CLASS_NOT_OPEN`, `CLASS_ARCHIVED`, `NOT_FOUND`
+- Audit: `class.join_code.rotate`
+
+### `GET|POST /api/v1/tutor/classes/:id/sessions`
+- Access: tutor, moderator, or admin for reads; owner tutor or admin for writes.
+- Session writes accept `starts_at`, `ends_at`, optional `meeting_url` (HTTPS only), `notes`, and `second_person_id`.
+- POST example: `{ "starts_at": "2027-06-02T10:00:00.000Z", "ends_at": "2027-06-02T11:00:00.000Z", "meeting_url": "https://meet.example.com/room" }`
+- 200 list: `{ "items": [<session>] }`; POST returns 201 with the created session object.
+- When an adult tutor has an active student under 18 in the class, an active, verified adult different from the tutor is required: a safeguarding-cleared tutor, moderator, or admin.
+- Errors: `VALIDATION_ERROR`, `CLASS_ARCHIVED`, `SECOND_PERSON_REQUIRED`, `SECOND_PERSON_INVALID`, `NOT_FOUND`, and content-filter codes.
+- Audit: `class.session.create`
+
+### `PATCH|DELETE /api/v1/tutor/classes/:id/sessions/:sessionId`
+- Access: owner tutor or admin.
+- PATCH returns 200 with the updated session object; DELETE returns `{ "id": "<session-id>", "deleted": true }`.
+- A session with recorded attendance cannot be deleted.
+- Errors: `VALIDATION_ERROR`, `CLASS_ARCHIVED`, `SECOND_PERSON_REQUIRED`, `SECOND_PERSON_INVALID`, `SESSION_HAS_ATTENDANCE`, `NOT_FOUND`, and content-filter codes.
+- Audits: `class.session.update`, `class.session.delete`
+
+## Safeguarding limitation / Question for owner
+Class sessions store only a designated `second_person_id`; the API cannot prove that the person was physically present. This enforces designation and eligibility, not presence. @Anasabubakar: Is designation-only enforcement acceptable for #20, or should #20 wait until a presence field exists?

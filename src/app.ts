@@ -42,6 +42,7 @@ import { adminMembershipRouter, membershipRouter } from './routes/membership.js'
 import adminCohortsRouter from './routes/adminCohorts.js';
 import adminHistoryRouter from './routes/adminHistory.js';
 import adminApplicationsRouter from './routes/adminApplications.js';
+import tutorRouter from './routes/tutor.js';
 
 const app = express();
 
@@ -108,6 +109,7 @@ app.use(`${v1}/notifications`, notificationsRouter);
 app.use(`${v1}/settings`, settingsRouter);
 app.use(`${v1}/push`, pushRouter);
 app.use(`${v1}/contact`, contactRouter);
+app.use(`${v1}/tutor`, tutorRouter);
 
 app.get('/', (_req, res) => res.json({ status: 'TX API v1 running' }));
 
