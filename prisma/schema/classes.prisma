@@ -39,6 +39,7 @@ model Class {
   tutor       User           @relation("ClassTutor", fields: [tutor_id], references: [id], onDelete: Cascade)
   sessions    ClassSession[]
   enrollments Enrollment[]
+  assignments Assignment[]
 
   @@index([tutor_id, status])
   @@index([status])

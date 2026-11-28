@@ -1,0 +1,35 @@
+enum AssignmentStatus {
+  draft
+  published
+  closed
+}
+
+model Assignment {
+  id           String           @id @default(uuid())
+  class_id     String
+  title        String
+  instructions String
+  due_at       DateTime?
+  max_points   Int
+  status       AssignmentStatus @default(draft)
+  created_at   DateTime         @default(now())
+  updated_at   DateTime         @updatedAt
+
+  class     Class                @relation(fields: [class_id], references: [id], onDelete: Cascade)
+  resources AssignmentResource[]
+
+  @@index([class_id, status, due_at])
+  @@map("assignments")
+}
+
+model AssignmentResource {
+  id            String @id @default(uuid())
+  assignment_id String
+  label         String
+  url           String
+
+  assignment Assignment @relation(fields: [assignment_id], references: [id], onDelete: Cascade)
+
+  @@index([assignment_id])
+  @@map("assignment_resources")
+}
