@@ -8,6 +8,7 @@ import { audit } from '../lib/audit.js';
 import { accountAgeDays, screenText } from '../lib/contentFilter.js';
 import { ageOn } from '../lib/age.js';
 import { uniqueSlug, slugify } from '../lib/slug.js';
+import { ensureClassChat } from '../lib/classChat.js';
 
 type Actor = { id: string; role: Role; created_at: Date; membership_status: string; email_verified: boolean; suspended_until: Date | null };
 type ClassData = {
@@ -140,6 +141,7 @@ export const createClass = async (req: AuthRequest, res: Response): Promise<void
       include: { tutor: { select: { id: true, username: true } } },
     });
     await audit(actor.id, 'class.create', { type: 'class', id: created.id }, undefined, tx);
+    if (created.status === 'open') await ensureClassChat(tx, created.id);
     return created;
   });
   res.status(201).json(row);
@@ -183,6 +185,7 @@ export const updateClass = async (req: AuthRequest, res: Response): Promise<void
       include: { tutor: { select: { id: true, username: true } } },
     });
     await audit(actor.id, 'class.update', { type: 'class', id }, undefined, tx);
+    if (updated.status === 'open') await ensureClassChat(tx, id);
     return updated;
   });
   res.json(row);

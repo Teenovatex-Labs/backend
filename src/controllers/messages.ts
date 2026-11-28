@@ -11,9 +11,55 @@ import { assertCanSendImage, cleanImage } from '../lib/attachments.js';
 import { signedImageUrl, uploadPrivateImage } from '../middleware/upload.js';
 import { audit } from '../lib/audit.js';
 import { pairingIsLive } from '../lib/pairingThread.js';
+import { ageOn, MIN_AGE } from '../lib/age.js';
 
 const PAGE = 50;
 const pairKey = (a: string, b: string) => [a, b].sort().join(':');
+
+const hasActiveClassChatAccess = async (
+  userId: string,
+  classId: string,
+  tutorId: string,
+  db: typeof prisma | Parameters<Parameters<typeof prisma.$transaction>[0]>[0] = prisma
+): Promise<boolean> => {
+  const user = await db.user.findUnique({
+    where: { id: userId },
+    select: { role: true, membership_status: true, email_verified: true, suspended_until: true, birth_date: true },
+  });
+  if (!user || (user.suspended_until && user.suspended_until > new Date())) return false;
+  if (userId === tutorId) {
+    return user.role === 'tutor' && user.membership_status === 'active' && user.email_verified;
+  }
+  if (
+    user.role !== 'member' ||
+    user.membership_status !== 'active' ||
+    !user.birth_date ||
+    ageOn(user.birth_date) < MIN_AGE
+  ) {
+    return false;
+  }
+  const enrollment = await db.enrollment.findUnique({
+    where: { class_id_user_id: { class_id: classId, user_id: userId } },
+    select: { status: true },
+  });
+  return enrollment?.status === 'active';
+};
+
+const isTutorStudentPair = async (a: string, b: string): Promise<boolean> => {
+  const users = await prisma.user.findMany({ where: { id: { in: [a, b] } }, select: { id: true, role: true } });
+  const tutorIds = users.filter((user) => user.role === 'tutor').map(({ id }) => id);
+  const studentIds = users.filter((user) => user.role !== 'tutor').map(({ id }) => id);
+  if (!tutorIds.length || !studentIds.length) return false;
+  const enrollment = await prisma.enrollment.findFirst({
+    where: {
+      user_id: { in: studentIds },
+      status: 'active',
+      class: { tutor_id: { in: tutorIds } },
+    },
+    select: { id: true },
+  });
+  return enrollment !== null;
+};
 
 /**
  * Anyone can message anyone who shares their username, unless either has blocked the other. Nobody
@@ -22,6 +68,7 @@ const pairKey = (a: string, b: string) => [a, b].sort().join(':');
  */
 export const canMessage = async (a: string, b: string): Promise<boolean> => {
   if (a === b) return false;
+  if (await isTutorStudentPair(a, b)) return false;
   const blocked = await prisma.block.count({ where: { OR: [{ blocker_id: a, blocked_id: b }, { blocker_id: b, blocked_id: a }] } });
   return blocked === 0;
 };
@@ -30,21 +77,39 @@ const NOT_CONNECTED = new HttpError(403, 'NOT_CONNECTED', "You can't message thi
 
 const person = { select: { id: true, username: true, avatar_url: true } } as const;
 
-/** Loads a conversation only if the member belongs to it. `other` is the second person in a private chat, null in a lab chat. */
+/** Loads a conversation only if the member belongs to it and remains eligible for its chat type. */
 const membership = async (conversationId: string, userId: string) => {
   const convo = await prisma.conversation.findFirst({
     where: { id: conversationId, members: { some: { user_id: userId } }, OR: [{ lab_id: null }, { lab: { hidden: false } }] },
-    include: { members: { include: { user: person } }, lab: { select: { name: true, slug: true } }, pairing: { select: { id: true, goal: true, status: true, ends_on: true, supervisor_id: true } } },
+    include: {
+      members: { include: { user: person } },
+      lab: { select: { name: true, slug: true } },
+      pairing: { select: { id: true, goal: true, status: true, ends_on: true, supervisor_id: true } },
+      class: { select: { id: true, title: true, tutor_id: true } },
+    },
   });
   if (!convo) throw new HttpError(404, 'NOT_FOUND', 'Conversation not found');
-  const other = convo.lab_id || convo.pairing_id ? null : convo.members.find((m) => m.user_id !== userId)!.user;
+  const other = convo.lab_id || convo.pairing_id || convo.class_id ? null : convo.members.find((m) => m.user_id !== userId)!.user;
+  if (convo.class_id && convo.class) {
+    if (!(await hasActiveClassChatAccess(userId, convo.class_id, convo.class.tutor_id))) {
+      throw new HttpError(404, 'NOT_FOUND', 'Conversation not found');
+    }
+  }
+  if (other && await isTutorStudentPair(userId, other.id)) {
+    throw new HttpError(403, 'CLASS_CHAT_REQUIRED', 'Tutor and enrolled students must communicate in the class chat');
+  }
   const mine = convo.members.find((m) => m.user_id === userId)!;
   return { convo, other, mine };
 };
 
 /** How a conversation is named and shown to the member: a person, or a lab team. */
 const describe = (
-  convo: { lab: { name: string; slug: string } | null; pairing?: { goal: string; supervisor_id: string | null } | null; members: { user_id?: string; user: { username: string; avatar_url: string | null } }[] },
+  convo: {
+    lab: { name: string; slug: string } | null;
+    class?: { id: string; title: string } | null;
+    pairing?: { goal: string; supervisor_id: string | null } | null;
+    members: { user_id?: string; user: { username: string; avatar_url: string | null } }[];
+  },
   other: { username: string; avatar_url: string | null } | null,
   viewerId?: string
 ) =>
@@ -54,6 +119,8 @@ const describe = (
         username: convo.members.filter((m) => m.user_id !== viewerId && m.user_id !== convo.pairing!.supervisor_id).map((m) => m.user.username).join(', '),
         avatar_url: null, group: true as const, pairing: true as const, goal: convo.pairing.goal, member_count: convo.members.length,
       }
+    : convo.class
+    ? { username: convo.class.title, avatar_url: null, group: true as const, class_id: convo.class.id, member_count: convo.members.length }
     : convo.lab
     ? { username: convo.lab.name, avatar_url: null, group: true as const, lab_slug: convo.lab.slug, member_count: convo.members.length }
     : { username: other!.username, avatar_url: other!.avatar_url, group: false as const };
@@ -69,19 +136,29 @@ export const listConversations = async (req: AuthRequest, res: Response): Promis
       members: { include: { user: person } },
       lab: { select: { name: true, slug: true } },
       pairing: { select: { id: true, goal: true, status: true, ends_on: true, supervisor_id: true } },
+      class: { select: { id: true, title: true } },
       messages: { where: { hidden: false, ...(hidden.length ? { sender_id: { notIn: hidden } } : {}) }, orderBy: { created_at: 'desc' }, take: 1 },
     },
   });
 
+  const visibleConversations: typeof convos = [];
+  for (const convo of convos) {
+    if (!convo.lab_id && !convo.pairing_id && !convo.class_id) {
+      const other = convo.members.find((member) => member.user_id !== userId);
+      if (other && await isTutorStudentPair(userId, other.user_id)) continue;
+    }
+    visibleConversations.push(convo);
+  }
+
   const items = await Promise.all(
-    convos.map(async (c) => {
+    visibleConversations.map(async (c) => {
       const mine = c.members.find((m) => m.user_id === userId)!;
-      const other = c.lab_id || c.pairing_id ? null : c.members.find((m) => m.user_id !== userId)!.user;
+      const other = c.lab_id || c.pairing_id || c.class_id ? null : c.members.find((m) => m.user_id !== userId)!.user;
       const unread = await prisma.message.count({
         where: { conversation_id: c.id, hidden: false, sender_id: { not: userId, ...(hidden.length ? { notIn: hidden } : {}) }, created_at: { gt: mine.last_read_at } },
       });
       const last = c.messages[0];
-      const senderName = last && c.lab_id ? c.members.find((m) => m.user_id === last.sender_id)?.user.username : undefined;
+      const senderName = last && (c.lab_id || c.class_id) ? c.members.find((m) => m.user_id === last.sender_id)?.user.username : undefined;
       return {
         id: c.id,
         with: describe(c, other, userId),
@@ -100,9 +177,20 @@ export const listConversations = async (req: AuthRequest, res: Response): Promis
 export const unreadCount = async (req: AuthRequest, res: Response): Promise<void> => {
   const userId = req.userId!;
   const hidden = await blockedEitherWay(userId);
-  const mine = await prisma.conversationMember.findMany({ where: { user_id: userId, conversation: { OR: [{ lab_id: null }, { lab: { hidden: false } }] } }, select: { conversation_id: true, last_read_at: true } });
+  const mine = await prisma.conversationMember.findMany({
+    where: { user_id: userId, conversation: { OR: [{ lab_id: null }, { lab: { hidden: false } }] } },
+    select: {
+      conversation_id: true,
+      last_read_at: true,
+      conversation: { select: { lab_id: true, pairing_id: true, class_id: true, members: { select: { user_id: true } } } },
+    },
+  });
   let unread = 0;
   for (const m of mine) {
+    if (!m.conversation.lab_id && !m.conversation.pairing_id && !m.conversation.class_id) {
+      const other = m.conversation.members.find((member) => member.user_id !== userId);
+      if (other && await isTutorStudentPair(userId, other.user_id)) continue;
+    }
     unread += await prisma.message.count({
       where: { conversation_id: m.conversation_id, hidden: false, sender_id: { not: userId, ...(hidden.length ? { notIn: hidden } : {}) }, created_at: { gt: m.last_read_at } },
     });
@@ -116,6 +204,9 @@ export const openConversation = async (req: AuthRequest, res: Response): Promise
   const other = await prisma.user.findUnique({ where: { username }, select: { id: true, username: true, avatar_url: true } });
   if (!other) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   if (other.id === userId) throw new HttpError(400, 'INVALID', "You can't message yourself");
+  if (await isTutorStudentPair(userId, other.id)) {
+    throw new HttpError(403, 'CLASS_CHAT_REQUIRED', 'Tutor and enrolled students must communicate in the class chat');
+  }
   if (!(await canMessage(userId, other.id))) throw NOT_CONNECTED;
 
   const key = pairKey(userId, other.id);
@@ -176,7 +267,7 @@ export const getMessages = async (req: AuthRequest, res: Response): Promise<void
       conversation_id: id,
       hidden: false,
       // In a team chat, people you blocked (or who blocked you) stay out of your view.
-      ...((convo.lab_id || convo.pairing_id) && hidden.length ? { sender_id: { notIn: hidden } } : {}),
+      ...((convo.lab_id || convo.pairing_id || convo.class_id) && hidden.length ? { sender_id: { notIn: hidden } } : {}),
       ...(validAfter ? { created_at: { gt: validAfter } } : {}),
       ...(validBefore ? { created_at: { lt: validBefore } } : {}),
     },
@@ -190,15 +281,16 @@ export const getMessages = async (req: AuthRequest, res: Response): Promise<void
     body: m.body,
     created_at: m.created_at,
     from_me: m.sender_id === userId,
-    ...(convo.lab_id || convo.pairing_id ? { from_name: names.get(m.sender_id) ?? 'former member' } : {}),
+    ...(convo.lab_id || convo.pairing_id || convo.class_id ? { from_name: names.get(m.sender_id) ?? 'former member' } : {}),
     image: m.attachment ? { id: m.attachment.id, status: m.attachment.status, width: m.attachment.width, height: m.attachment.height } : null,
   }));
 
   // Opening a thread marks it read up to now.
-  await prisma.conversationMember.update({
-    where: { conversation_id_user_id: { conversation_id: id, user_id: userId } },
+  const updatedRead = await prisma.conversationMember.updateMany({
+    where: { conversation_id: id, user_id: userId },
     data: { last_read_at: new Date() },
   });
+  if (updatedRead.count === 0) throw new HttpError(404, 'NOT_FOUND', 'Conversation not found');
 
   res.json({
     with: describe(convo, other, userId),
@@ -208,6 +300,57 @@ export const getMessages = async (req: AuthRequest, res: Response): Promise<void
     has_more: !validAfter && rows.length === PAGE,
     messages,
     unread_before: mine.last_read_at,
+  });
+};
+
+export const getClassChatForStaff = async (req: AuthRequest, res: Response): Promise<void> => {
+  const staff = await prisma.user.findUnique({ where: { id: req.userId }, select: { id: true, role: true } });
+  if (!staff || !['moderator', 'admin'].includes(staff.role)) {
+    throw new HttpError(403, 'FORBIDDEN', 'Staff access is required');
+  }
+  const classId = String(req.params.id);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(classId)) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Class ID must be a UUID');
+  }
+  const convo = await prisma.conversation.findUnique({
+    where: { class_id: classId },
+    include: {
+      members: { include: { user: person } },
+      lab: { select: { name: true, slug: true } },
+      pairing: { select: { id: true, goal: true, status: true, ends_on: true, supervisor_id: true } },
+      class: { select: { id: true, title: true } },
+    },
+  });
+  if (!convo || !convo.class) throw new HttpError(404, 'NOT_FOUND', 'Class chat not found');
+  if (staff.role === 'moderator') {
+    const [report] = await prisma.$queryRaw<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM "reports" AS r
+        JOIN "messages" AS m ON m."id" = r."target_id"
+        WHERE r."target_type" = 'message'
+          AND m."conversation_id" = ${convo.id}
+      ) AS "exists"
+    `;
+    if (!report?.exists) throw new HttpError(403, 'REPORT_REQUIRED', 'A report is required to review this class chat');
+  }
+  const messages = await prisma.message.findMany({
+    where: { conversation_id: convo.id, hidden: false },
+    orderBy: { created_at: 'desc' },
+    take: PAGE,
+    select: { id: true, sender_id: true, body: true, created_at: true },
+  });
+  await audit(staff.id, 'class_chat.view', { type: 'class', id: classId }, { conversation_id: convo.id });
+  const names = new Map(convo.members.map((member) => [member.user_id, member.user.username]));
+  res.json({
+    with: describe(convo, null),
+    read_only: true,
+    messages: messages.reverse().map((message) => ({
+      id: message.id,
+      body: message.body,
+      created_at: message.created_at,
+      from_name: names.get(message.sender_id) ?? 'former member',
+    })),
   });
 };
 
@@ -240,19 +383,34 @@ export const sendMessage = async (req: AuthRequest, res: Response): Promise<void
   const { selfHarm } = await assertClean(userId, [body], { selfHarm: 'allow' });
 
   const now = new Date();
-  const [message] = await prisma.$transaction([
-    prisma.message.create({ data: { conversation_id: id, sender_id: userId, body, created_at: now } }),
-    prisma.conversation.update({ where: { id }, data: { updated_at: now } }),
+  const message = await prisma.$transaction(async (tx) => {
+    if (convo.class_id) {
+      await tx.$queryRaw`SELECT id FROM classes WHERE id = ${convo.class_id} FOR UPDATE`;
+      const classRow = await tx.class.findUnique({ where: { id: convo.class_id }, select: { tutor_id: true } });
+      const member = await tx.conversationMember.findUnique({
+        where: { conversation_id_user_id: { conversation_id: id, user_id: userId } },
+        select: { conversation_id: true },
+      });
+      if (!classRow || !member || !(await hasActiveClassChatAccess(userId, convo.class_id, classRow.tutor_id, tx))) {
+        throw new HttpError(404, 'NOT_FOUND', 'Conversation not found');
+      }
+    }
+    const saved = await tx.message.create({ data: { conversation_id: id, sender_id: userId, body, created_at: now } });
+    await tx.conversation.update({ where: { id }, data: { updated_at: now } });
     // Sending counts as having read everything up to now.
-    prisma.conversationMember.update({ where: { conversation_id_user_id: { conversation_id: id, user_id: userId } }, data: { last_read_at: now } }),
-  ]);
+    await tx.conversationMember.update({
+      where: { conversation_id_user_id: { conversation_id: id, user_id: userId } },
+      data: { last_read_at: now },
+    });
+    return saved;
+  });
 
   // One nudge per burst per person, not one per message. In a team chat everyone else is told, except
   // people who have blocked the sender (or the other way round).
   const me = await prisma.user.findUnique({ where: { id: userId }, select: { username: true } });
   const hidden = await blockedEitherWay(userId);
   const recipients = convo.members.map((m) => m.user_id).filter((u) => u !== userId && !hidden.includes(u));
-  const where = convo.lab ? ` in ${convo.lab.name}` : convo.pairing ? ' in your pairing' : '';
+  const where = convo.lab ? ` in ${convo.lab.name}` : convo.class ? ` in ${convo.class.title}` : convo.pairing ? ' in your pairing' : '';
   for (const recipient of recipients) {
     publish(recipient, { type: 'message', conversation_id: id });
     const recent = await prisma.notification.count({
@@ -276,7 +434,11 @@ export const sendMessage = async (req: AuthRequest, res: Response): Promise<void
 export const markRead = async (req: AuthRequest, res: Response): Promise<void> => {
   const { id } = req.params as { id: string };
   await membership(id, req.userId!);
-  await prisma.conversationMember.update({ where: { conversation_id_user_id: { conversation_id: id, user_id: req.userId! } }, data: { last_read_at: new Date() } });
+  const updated = await prisma.conversationMember.updateMany({
+    where: { conversation_id: id, user_id: req.userId! },
+    data: { last_read_at: new Date() },
+  });
+  if (updated.count === 0) throw new HttpError(404, 'NOT_FOUND', 'Conversation not found');
   res.json({ message: 'Marked as read' });
 };
 

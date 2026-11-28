@@ -36,9 +36,10 @@ model Class {
   created_at  DateTime    @default(now())
   updated_at  DateTime    @updatedAt
 
-  tutor       User           @relation("ClassTutor", fields: [tutor_id], references: [id], onDelete: Cascade)
-  sessions    ClassSession[]
-  enrollments Enrollment[]
+  tutor        User           @relation("ClassTutor", fields: [tutor_id], references: [id], onDelete: Cascade)
+  sessions     ClassSession[]
+  enrollments  Enrollment[]
+  conversation Conversation?
 
   @@index([tutor_id, status])
   @@index([status])
