@@ -27,6 +27,7 @@ const ADMIN_ONLY_PERMISSIONS = [
   // Added now so the admissions, recognition and pairing work can use them without editing this file's shape.
   'applications.review',
   'applications.window',
+  'access.manage',
   'membership.manage',
   'points.manage',
   'badges.manage',
