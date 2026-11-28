@@ -35,11 +35,11 @@ model Class {
   ends_on     DateTime?   @db.Date
   created_at  DateTime    @default(now())
   updated_at  DateTime    @updatedAt
+  assignments Assignment[]
 
   tutor       User           @relation("ClassTutor", fields: [tutor_id], references: [id], onDelete: Cascade)
   sessions    ClassSession[]
   enrollments Enrollment[]
-  assignments Assignment[]
 
   @@index([tutor_id, status])
   @@index([status])
