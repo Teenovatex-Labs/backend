@@ -18,3 +18,38 @@ model PartnerProfile {
 
   @@map("partner_profiles")
 }
+
+enum PartnerInquiryKind {
+  grant
+  sponsorship
+  investment
+  other
+}
+
+enum PartnerInquiryStatus {
+  new
+  contacted
+  closed
+}
+
+model PartnerInquiry {
+  id                  String               @id @default(uuid())
+  partner_id          String?
+  email               String?
+  name                String?
+  source_topic        String?
+  kind                PartnerInquiryKind
+  message             String
+  intended_amount_usd String?
+  status              PartnerInquiryStatus @default(new)
+  handled_by          String?
+  created_at          DateTime             @default(now())
+  updated_at          DateTime             @updatedAt
+
+  partner User? @relation("partnerInquiryPartner", fields: [partner_id], references: [id], onDelete: Cascade)
+  handler User? @relation("partnerInquiryHandler", fields: [handled_by], references: [id], onDelete: SetNull)
+
+  @@index([status, created_at])
+  @@index([partner_id])
+  @@map("partner_inquiries")
+}
