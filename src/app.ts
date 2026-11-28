@@ -7,6 +7,7 @@ import { prisma } from './db.js';
 import { globalLimiter } from './middleware/rateLimiter.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 import authRouter from './routes/auth.js';
+import accessRouter from './routes/access.js';
 import usersRouter from './routes/users.js';
 import projectsRouter from './routes/projects.js';
 import votesRouter from './routes/votes.js';
@@ -42,7 +43,6 @@ import { adminMembershipRouter, membershipRouter } from './routes/membership.js'
 import adminCohortsRouter from './routes/adminCohorts.js';
 import adminHistoryRouter from './routes/adminHistory.js';
 import adminApplicationsRouter from './routes/adminApplications.js';
-import accessRouter from './routes/access.js';
 
 const app = express();
 
@@ -78,6 +78,7 @@ app.use(`${v1}/learn`, learnRouter);
 app.use(`${v1}/reports`, reportsRouter);
 app.use(`${v1}/blocks`, blocksRouter);
 app.use(`${v1}/admin/cohorts`, adminCohortsRouter);
+app.use(`${v1}/admin/access`, accessRouter);
 app.use(`${v1}/admin/admissions-history`, adminHistoryRouter);
 app.use(`${v1}/admin/seasons`, seasonsRouter);
 app.use(`${v1}/seasons`, publicSeasonsRouter);
@@ -94,7 +95,6 @@ app.use(`${v1}/badges`, badgesRouter);
 app.use(`${v1}/admin/onboarding`, adminOnboardingRouter);
 app.use(`${v1}/onboarding`, onboardingRouter);
 app.use(`${v1}/admin/applications`, adminApplicationsRouter);
-app.use(`${v1}/admin/access`, accessRouter);
 app.use(`${v1}/admin`, adminRouter);
 app.use(`${v1}/applications`, admissionsRouter);
 app.use(`${v1}/community`, communityRouter);
