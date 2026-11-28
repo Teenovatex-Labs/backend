@@ -4,6 +4,7 @@ import type { AuthRequest } from '../middleware/auth.js';
 import { prisma } from '../db.js';
 import { HttpError } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
+import { createNotification } from '../lib/notify.js';
 import { accountAgeDays, screenText } from '../lib/contentFilter.js';
 import { ageOn, MIN_AGE } from '../lib/age.js';
 
@@ -24,6 +25,8 @@ type AssignmentInput = {
   status?: 'draft' | 'published' | 'closed';
   resources?: ResourceInput[];
 };
+type SubmissionInput = { text?: string; link?: string };
+type GradeInput = { points: number; feedback: string };
 
 const actorFor = async (userId: string | undefined): Promise<Actor> => {
   const actor = userId
@@ -177,18 +180,7 @@ export const closeAssignment = async (req: AuthRequest, res: Response): Promise<
 };
 
 export const listStudentAssignments = async (req: AuthRequest, res: Response): Promise<void> => {
-  const user = await prisma.user.findUnique({
-    where: { id: req.userId },
-    select: { birth_date: true, membership_status: true, suspended_until: true },
-  });
-  if (
-    !user?.birth_date ||
-    ageOn(user.birth_date) < MIN_AGE ||
-    user.membership_status !== 'active' ||
-    (user.suspended_until && user.suspended_until > new Date())
-  ) {
-    throw new HttpError(403, 'MEMBER_NOT_ELIGIBLE', 'An active, unsuspended member aged 13 or older is required');
-  }
+  await requireEligibleMember(req.userId!);
   const classId = uuidParam(String(req.params.id), 'Class ID');
   const enrollment = await prisma.enrollment.findFirst({
     where: { class_id: classId, user_id: req.userId!, status: 'active' },
@@ -209,4 +201,197 @@ export const listStudentAssignments = async (req: AuthRequest, res: Response): P
     },
   });
   res.json({ items });
+};
+
+const requireEligibleMember = async (userId: string) => {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { birth_date: true, membership_status: true, suspended_until: true },
+  });
+  if (
+    !user?.birth_date ||
+    ageOn(user.birth_date) < MIN_AGE ||
+    user.membership_status !== 'active' ||
+    (user.suspended_until && user.suspended_until > new Date())
+  ) {
+    throw new HttpError(403, 'MEMBER_NOT_ELIGIBLE', 'An active, unsuspended member aged 13 or older is required');
+  }
+};
+
+export const listTutorSubmissions = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const classId = uuidParam(String(req.params.id), 'Class ID');
+  const assignmentId = uuidParam(String(req.params.assignmentId), 'Assignment ID');
+  const items = await prisma.$transaction(async (tx) => {
+    const classRow = await classForTutor(tx, classId, actor);
+    const assignment = await tx.assignment.findFirst({
+      where: { id: assignmentId, class_id: classRow.id },
+      select: { id: true },
+    });
+    if (!assignment) throw new HttpError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment not found');
+    const submissions = await tx.submission.findMany({
+      where: { assignment_id: assignment.id },
+      orderBy: { submitted_at: 'asc' },
+      select: {
+        id: true,
+        text: true,
+        link: true,
+        submitted_at: true,
+        is_late: true,
+        status: true,
+        user: { select: { id: true, username: true } },
+        grade: { select: { points: true, feedback: true, graded_at: true } },
+      },
+    });
+    await audit(
+      actor.id,
+      'assignment.submissions.view',
+      { type: 'assignment', id: assignment.id },
+      { class_id: classId, count: submissions.length },
+      tx
+    );
+    return submissions;
+  });
+  res.json({ items });
+};
+
+export const getStudentSubmission = async (req: AuthRequest, res: Response): Promise<void> => {
+  const userId = req.userId!;
+  await requireEligibleMember(userId);
+  const classId = uuidParam(String(req.params.id), 'Class ID');
+  const assignmentId = uuidParam(String(req.params.assignmentId), 'Assignment ID');
+  const enrollment = await prisma.enrollment.findFirst({
+    where: { class_id: classId, user_id: userId, status: 'active' },
+    select: { id: true },
+  });
+  if (!enrollment) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+  const assignment = await prisma.assignment.findFirst({
+    where: { id: assignmentId, class_id: classId, status: 'published' },
+    select: { id: true },
+  });
+  if (!assignment) throw new HttpError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment not found');
+  const submission = await prisma.submission.findUnique({
+    where: { assignment_id_user_id: { assignment_id: assignment.id, user_id: userId } },
+    select: {
+      id: true,
+      text: true,
+      link: true,
+      submitted_at: true,
+      is_late: true,
+      status: true,
+      grade: { select: { points: true, feedback: true, graded_at: true } },
+    },
+  });
+  res.json({ submission });
+};
+
+export const saveStudentSubmission = async (req: AuthRequest, res: Response): Promise<void> => {
+  const userId = req.userId!;
+  await requireEligibleMember(userId);
+  const classId = uuidParam(String(req.params.id), 'Class ID');
+  const assignmentId = uuidParam(String(req.params.assignmentId), 'Assignment ID');
+  const body = req.body as SubmissionInput;
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM assignments WHERE id = ${assignmentId} FOR UPDATE`;
+    const assignment = await tx.assignment.findFirst({
+      where: { id: assignmentId, class_id: classId, status: 'published' },
+      select: { id: true, due_at: true },
+    });
+    if (!assignment) throw new HttpError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment not found');
+    const enrollment = await tx.enrollment.findFirst({
+      where: { class_id: classId, user_id: userId, status: 'active' },
+      select: { id: true },
+    });
+    if (!enrollment) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+    const existing = await tx.submission.findUnique({
+      where: { assignment_id_user_id: { assignment_id: assignment.id, user_id: userId } },
+      select: { id: true, status: true, text: true, link: true },
+    });
+    if (req.method === 'POST' && existing) {
+      throw new HttpError(409, 'SUBMISSION_EXISTS', 'A submission already exists; use PATCH to update it');
+    }
+    if (req.method === 'PATCH' && !existing) {
+      throw new HttpError(404, 'SUBMISSION_NOT_FOUND', 'Submission not found');
+    }
+    if (existing?.status === 'returned') {
+      throw new HttpError(409, 'SUBMISSION_RETURNED', 'A returned submission cannot be changed');
+    }
+    const submittedAt = new Date();
+    const isLate = Boolean(assignment.due_at && submittedAt > assignment.due_at);
+    const data = {
+      text: body.text !== undefined ? body.text : existing?.text ?? null,
+      link: body.link !== undefined ? body.link : existing?.link ?? null,
+      submitted_at: submittedAt,
+      is_late: isLate,
+      status: 'submitted' as const,
+    };
+    const saved = existing
+      ? await tx.submission.update({ where: { id: existing.id }, data })
+      : await tx.submission.create({ data: { assignment_id: assignment.id, user_id: userId, ...data } });
+    await audit(
+      userId,
+      existing ? 'assignment.submission.update' : 'assignment.submission.create',
+      { type: 'submission', id: saved.id },
+      { assignment_id: assignment.id, is_late: isLate },
+      tx
+    );
+    return saved;
+  });
+  res.status(req.method === 'POST' ? 201 : 200).json({ submission: result });
+};
+
+export const setSubmissionGrade = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const classId = uuidParam(String(req.params.id), 'Class ID');
+  const assignmentId = uuidParam(String(req.params.assignmentId), 'Assignment ID');
+  const submissionId = uuidParam(String(req.params.submissionId), 'Submission ID');
+  const body = req.body as GradeInput;
+  const result = await prisma.$transaction(async (tx) => {
+    const classRow = await classForTutor(tx, classId, actor);
+    const assignment = await tx.assignment.findFirst({
+      where: { id: assignmentId, class_id: classRow.id },
+      select: { id: true, max_points: true },
+    });
+    if (!assignment) throw new HttpError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment not found');
+    if (body.points > assignment.max_points) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'Points cannot exceed the assignment maximum');
+    }
+    const content = screenText(body.feedback, { accountAgeDays: accountAgeDays(actor.created_at) });
+    if (!content.ok) throw new HttpError(400, content.code, content.message);
+    const submission = await tx.submission.findFirst({
+      where: { id: submissionId, assignment_id: assignment.id },
+      select: { id: true, user_id: true },
+    });
+    if (!submission) throw new HttpError(404, 'SUBMISSION_NOT_FOUND', 'Submission not found');
+    const gradedAt = new Date();
+    const grade = await tx.grade.upsert({
+      where: { submission_id: submission.id },
+      create: {
+        submission_id: submission.id,
+        points: body.points,
+        feedback: body.feedback,
+        graded_by: actor.id,
+        graded_at: gradedAt,
+      },
+      update: {
+        points: body.points,
+        feedback: body.feedback,
+        graded_by: actor.id,
+        graded_at: gradedAt,
+      },
+    });
+    await tx.submission.update({ where: { id: submission.id }, data: { status: 'returned' } });
+    await audit(
+      actor.id,
+      'grade.set',
+      { type: 'submission', id: submission.id },
+      { assignment_id: assignment.id, points: body.points },
+      tx
+    );
+    return { userId: submission.user_id, grade };
+  });
+  await createNotification(result.userId, 'assignment_grade', 'Your tutor returned feedback on an assignment.', {
+    link: `/classes/${classId}/assignments/${assignmentId}`,
+  });
+  res.json({ ...result.grade, status: 'returned' });
 };
