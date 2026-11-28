@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Response } from 'express';
-import type { Prisma, Role } from '@prisma/client';
+import type { AttendanceStatus, Prisma, Role } from '@prisma/client';
 import type { AuthRequest } from '../middleware/auth.js';
 import { prisma } from '../db.js';
 import { HttpError } from '../lib/errors.js';
@@ -26,6 +26,7 @@ type SessionData = {
   notes?: string | null;
   second_person_id?: string | null;
 };
+type AttendanceInput = { user_id: string; status: AttendanceStatus }[];
 
 const actorFor = async (userId: string | undefined): Promise<Actor> => {
   const actor = userId
@@ -368,4 +369,128 @@ export const deleteSession = async (req: AuthRequest, res: Response): Promise<vo
   if (result === 'missing') throw new HttpError(404, 'NOT_FOUND', 'Session not found');
   if (result === 'has_attendance') throw new HttpError(409, 'SESSION_HAS_ATTENDANCE', 'A session with attendance cannot be deleted');
   res.json({ id: sessionId, deleted: true });
+};
+
+const requireTutorClass = async (actor: Actor, classId: string, tx: Prisma.TransactionClient | typeof prisma = prisma) => {
+  if (actor.role !== 'tutor') throw new HttpError(403, 'FORBIDDEN', 'Only the class tutor can access attendance');
+  const row = await tx.class.findUnique({ where: { id: classId }, select: { id: true, tutor_id: true, status: true } });
+  if (!row || row.tutor_id !== actor.id) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+  return row;
+};
+
+const attendanceCounts = (statuses: (AttendanceStatus | null)[]) => ({
+  present: statuses.filter((status) => status === 'present').length,
+  absent: statuses.filter((status) => status === 'absent').length,
+  excused: statuses.filter((status) => status === 'excused').length,
+  unmarked: statuses.filter((status) => status === null).length,
+});
+
+export const markAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const sessionId = String(req.params.id);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Session ID must be a UUID');
+  }
+  const { attendance } = req.body as { attendance: AttendanceInput };
+  const result = await prisma.$transaction(async (tx) => {
+    const initial = await tx.classSession.findUnique({ where: { id: sessionId }, select: { id: true, class_id: true } });
+    if (!initial) throw new HttpError(404, 'NOT_FOUND', 'Session not found');
+    await tx.$queryRaw`SELECT id FROM classes WHERE id = ${initial.class_id} FOR UPDATE`;
+    const session = await tx.classSession.findUnique({ where: { id: sessionId }, select: { id: true, class_id: true } });
+    if (!session) throw new HttpError(404, 'NOT_FOUND', 'Session not found');
+    const classRow = await requireTutorClass(actor, session.class_id, tx);
+    if (classRow.status === 'archived') throw new HttpError(409, 'CLASS_ARCHIVED', 'Archived classes cannot be changed');
+
+    for (const item of attendance) {
+      const enrollment = await tx.enrollment.findUnique({
+        where: { class_id_user_id: { class_id: session.class_id, user_id: item.user_id } },
+        select: { status: true },
+      });
+      if (enrollment?.status !== 'active') {
+        throw new HttpError(400, 'MEMBER_NOT_ENROLLED', 'Attendance can only be marked for active class members');
+      }
+    }
+
+    await Promise.all(attendance.map((item) =>
+      tx.attendance.upsert({
+        where: { session_id_user_id: { session_id: session.id, user_id: item.user_id } },
+        create: { session_id: session.id, user_id: item.user_id, status: item.status, marked_by: actor.id },
+        update: { status: item.status, marked_by: actor.id, marked_at: new Date() },
+      })
+    ));
+    await audit(actor.id, 'attendance.mark', { type: 'class_session', id: session.id }, { count: attendance.length }, tx);
+    return { sessionId: session.id, updated: attendance.length };
+  });
+  res.json(result);
+};
+
+export const classAttendanceMatrix = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  const classId = String(req.params.id);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(classId)) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Class ID must be a UUID');
+  }
+  await requireTutorClass(actor, classId);
+  const [sessions, enrollments, records] = await prisma.$transaction([
+    prisma.classSession.findMany({
+      where: { class_id: classId },
+      orderBy: { starts_at: 'asc' },
+      select: { id: true, starts_at: true, ends_at: true },
+    }),
+    prisma.enrollment.findMany({
+      where: { class_id: classId, status: 'active' },
+      orderBy: { joined_at: 'asc' },
+      select: { user: { select: { id: true, username: true, avatar_url: true } } },
+    }),
+    prisma.attendance.findMany({
+      where: { session: { class_id: classId } },
+      select: { session_id: true, user_id: true, status: true, marked_at: true },
+    }),
+  ]);
+  const byStudentSession = new Map(records.map((record) => [`${record.user_id}:${record.session_id}`, record]));
+  res.json({
+    sessions,
+    items: enrollments.map(({ user }) => {
+      const attendance = sessions.map((session) => {
+        const record = byStudentSession.get(`${user.id}:${session.id}`);
+        return { session_id: session.id, status: record?.status ?? null, marked_at: record?.marked_at ?? null };
+      });
+      return { user, attendance, summary: attendanceCounts(attendance.map(({ status }) => status)) };
+    }),
+  });
+};
+
+export const myAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
+  const classId = String(req.params.id);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(classId)) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Class ID must be a UUID');
+  }
+  const enrollment = await prisma.enrollment.findFirst({
+    where: { class_id: classId, user_id: req.userId!, status: 'active' },
+    select: { class_id: true },
+  });
+  if (!enrollment) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+  const [sessions, records] = await prisma.$transaction([
+    prisma.classSession.findMany({
+      where: { class_id: classId },
+      orderBy: { starts_at: 'asc' },
+      select: { id: true, starts_at: true, ends_at: true },
+    }),
+    prisma.attendance.findMany({
+      where: { user_id: req.userId!, session: { class_id: classId } },
+      select: { session_id: true, status: true, marked_at: true },
+    }),
+  ]);
+  const bySession = new Map(records.map((record) => [record.session_id, record]));
+  const attendance = sessions.map((session) => {
+    const record = bySession.get(session.id);
+    return {
+      session_id: session.id,
+      starts_at: session.starts_at,
+      ends_at: session.ends_at,
+      status: record?.status ?? null,
+      marked_at: record?.marked_at ?? null,
+    };
+  });
+  res.json({ class_id: enrollment.class_id, attendance, summary: attendanceCounts(attendance.map(({ status }) => status)) });
 };

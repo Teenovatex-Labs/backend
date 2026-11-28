@@ -183,4 +183,53 @@ describe('tutor classes', () => {
     expect(deleted.body.code).toBe('SESSION_HAS_ATTENDANCE');
     expect(await prisma.attendance.count({ where: { session_id: session.body.id } })).toBe(1);
   });
+
+  it('lets only the owning tutor mark active members and returns private attendance views', async () => {
+    const tutor = await makeUser({ role: 'tutor' });
+    const otherTutor = await makeUser({ role: 'tutor' });
+    const member = await makeUser();
+    const otherMember = await makeUser();
+    const createdClass = await createClass(tutor.auth);
+    const classId = createdClass.body.id as string;
+    await prisma.enrollment.createMany({
+      data: [
+        { class_id: classId, user_id: member.user.id, status: 'active' },
+        { class_id: classId, user_id: otherMember.user.id, status: 'pending' },
+      ],
+    });
+    const session = await request(app)
+      .post(`/api/v1/tutor/classes/${classId}/sessions`)
+      .set(tutor.auth)
+      .send(sessionBody());
+    const sessionId = session.body.id as string;
+    const path = `/api/v1/tutor/sessions/${sessionId}/attendance`;
+
+    const marked = await request(app).put(path).set(tutor.auth).send({
+      attendance: [{ user_id: member.user.id, status: 'present' }],
+    });
+    expect(marked.status).toBe(200);
+    expect(marked.body).toEqual({ sessionId, updated: 1 });
+
+    const matrix = await request(app).get(`/api/v1/tutor/classes/${classId}/attendance`).set(tutor.auth);
+    expect(matrix.body.items).toHaveLength(1);
+    expect(matrix.body.items[0].user).toEqual({ id: member.user.id, username: member.user.username, avatar_url: member.user.avatar_url });
+    expect(matrix.body.items[0].summary).toEqual({ present: 1, absent: 0, excused: 0, unmarked: 0 });
+
+    const mine = await request(app).get(`/api/v1/classes/${classId}/my-attendance`).set(member.auth);
+    expect(mine.body.attendance[0]).toMatchObject({ session_id: sessionId, status: 'present' });
+    expect((await request(app).get(`/api/v1/classes/${classId}/my-attendance`).set(otherMember.auth)).status).toBe(404);
+    expect((await request(app).put(path).set(otherTutor.auth).send({
+      attendance: [{ user_id: member.user.id, status: 'absent' }],
+    })).status).toBe(404);
+    expect((await request(app).put(path).set(tutor.auth).send({
+      attendance: [{ user_id: otherMember.user.id, status: 'present' }],
+    })).body.code).toBe('MEMBER_NOT_ENROLLED');
+    expect((await request(app).put(path).set(tutor.auth).send({
+      attendance: [
+        { user_id: member.user.id, status: 'present' },
+        { user_id: member.user.id, status: 'absent' },
+      ],
+    })).body.code).toBe('VALIDATION_ERROR');
+    expect(await prisma.auditLog.count({ where: { action: 'attendance.mark' } })).toBe(1);
+  });
 });
