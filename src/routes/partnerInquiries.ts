@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { createPartnerInquiry, listPartnerInquiries, updatePartnerInquiry } from '../controllers/partner.js';
+import { createPartnerInquiry, listPartnerInquiries, updatePartnerInquiry } from '../controllers/partnerInquiries.js';
 import { requireAuth, requirePermission, requireRole } from '../middleware/auth.js';
 import { writeLimiter } from '../middleware/rateLimiter.js';
 import { validate } from '../middleware/validate.js';
