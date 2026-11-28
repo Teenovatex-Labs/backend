@@ -72,7 +72,9 @@ model User {
   notifications     Notification[]
   sessions          Session[]
   settings          UserSettings?
-  partner_profile   PartnerProfile?
+  partner_profile           PartnerProfile?
+  partner_inquiries         PartnerInquiry[] @relation("partnerInquiryPartner")
+  handled_partner_inquiries PartnerInquiry[] @relation("partnerInquiryHandler")
   following         Follow[]             @relation("follower")
   followers         Follow[]             @relation("following")
   userBadges        UserBadge[]
