@@ -40,14 +40,16 @@ const ADMIN_ONLY_PERMISSIONS = [
 
 export type Permission = (typeof STAFF_PERMISSIONS)[number] | (typeof ADMIN_ONLY_PERMISSIONS)[number];
 
-const PERMISSIONS: Record<Role, readonly Permission[]> = {
-  partner: ['partner.read'],
+const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   member: [],
   mentor: [],
   tutor: [],
+  partner: [],
   moderator: STAFF_PERMISSIONS,
   admin: [...STAFF_PERMISSIONS, ...ADMIN_ONLY_PERMISSIONS],
 };
+
+const PERMISSIONS: Record<Role, readonly Permission[]> = { ...ROLE_PERMISSIONS, partner: ['partner.read'] };
 
 export const can = (role: Role, permission: Permission): boolean => PERMISSIONS[role].includes(permission);
 
