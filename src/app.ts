@@ -32,6 +32,7 @@ import settingsAdminRouter from './routes/settings-admin.js';
 import settingsRouter from './routes/settings.js';
 import pushRouter from './routes/push.js';
 import contactRouter from './routes/contact.js';
+import partnerRouter from './routes/partner.js';
 import admissionsRouter from './routes/admissions.js';
 import { adminOnboardingRouter, onboardingRouter } from './routes/onboarding.js';
 import { adminBadgeAwardsRouter, adminBadgesRouter, badgesRouter } from './routes/badges.js';
@@ -110,6 +111,7 @@ app.use(`${v1}/settings`, settingsRouter);
 app.use(`${v1}/admin/settings`, settingsAdminRouter);
 app.use(`${v1}/push`, pushRouter);
 app.use(`${v1}/contact`, contactRouter);
+app.use(`${v1}/partner`, partnerRouter);
 
 app.get('/', (_req, res) => res.json({ status: 'TX API v1 running' }));
 
