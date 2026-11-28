@@ -232,4 +232,57 @@ describe('tutor classes', () => {
     })).body.code).toBe('VALIDATION_ERROR');
     expect(await prisma.auditLog.count({ where: { action: 'attendance.mark' } })).toBe(1);
   });
+
+  it('returns attendance and Learn progress only for enrolled students in the tutor’s class', async () => {
+    const tutor = await makeUser({ role: 'tutor' });
+    const otherTutor = await makeUser({ role: 'tutor' });
+    const admin = await makeUser({ role: 'admin' });
+    const moderator = await makeUser({ role: 'moderator' });
+    const first = await makeUser();
+    const second = await makeUser();
+    const pending = await makeUser();
+    const createdClass = await createClass(tutor.auth);
+    const classId = createdClass.body.id as string;
+    await prisma.enrollment.createMany({
+      data: [
+        { class_id: classId, user_id: first.user.id, status: 'active' },
+        { class_id: classId, user_id: second.user.id, status: 'active' },
+        { class_id: classId, user_id: pending.user.id, status: 'pending' },
+      ],
+    });
+    const sessions = await Promise.all(
+      Array.from({ length: 4 }, (_, index) =>
+        prisma.classSession.create({
+          data: {
+            class_id: classId,
+            starts_at: new Date(Date.now() + (index + 1) * 60 * 60_000),
+            ends_at: new Date(Date.now() + (index + 2) * 60 * 60_000),
+          },
+        })
+      )
+    );
+    await prisma.attendance.createMany({
+      data: [
+        { session_id: sessions[0]!.id, user_id: first.user.id, status: 'present', marked_by: tutor.user.id },
+        { session_id: sessions[1]!.id, user_id: first.user.id, status: 'absent', marked_by: tutor.user.id },
+        { session_id: sessions[2]!.id, user_id: first.user.id, status: 'excused', marked_by: tutor.user.id },
+      ],
+    });
+
+    const path = `/api/v1/tutor/classes/${classId}/progress`;
+    const response = await request(app).get(path).set(tutor.auth);
+    expect(response.status).toBe(200);
+    expect(response.body.sessions_count).toBe(4);
+    expect(response.body.items).toHaveLength(2);
+    const firstProgress = response.body.items.find((item: { user: { id: string } }) => item.user.id === first.user.id);
+    expect(firstProgress.user).toEqual({ id: first.user.id, username: first.user.username, avatar_url: first.user.avatar_url });
+    expect(firstProgress.attendance).toEqual({ present: 1, absent: 1, excused: 1, unmarked: 1, rate: 50 });
+    expect(firstProgress.learn_progress).toEqual({ linked_tracks: [], completed_lessons: 0, track_linkage_available: false });
+    const secondProgress = response.body.items.find((item: { user: { id: string } }) => item.user.id === second.user.id);
+    expect(secondProgress.attendance.rate).toBeNull();
+    expect((await request(app).get(path).set(otherTutor.auth)).status).toBe(404);
+    expect((await request(app).get(path).set(moderator.auth)).status).toBe(403);
+    expect((await request(app).get(path).set(admin.auth)).status).toBe(200);
+    expect(await prisma.auditLog.count({ where: { action: 'class.progress.view' } })).toBe(2);
+  });
 });

@@ -1,6 +1,6 @@
 # Tutor classes API
 
-Owner issues: #20, #22   Status: built
+Owner issues: #20, #22, #24   Status: built
 
 ## Access
 `tutor.classes.manage` is available to tutors and admins. Tutors can only manage their own classes; admins can manage all classes. `tutor.classes.read` is available to tutors, moderators, and admins. Tutors see their own classes; moderators and admins can read all classes. Suspended accounts cannot access these routes.
@@ -76,5 +76,15 @@ Browser clients use the API at `/api/v1/tutor/*`. Configure both `https://tutors
 - Only the requesting member's attendance is returned. Unmarked sessions have `status` and `marked_at` set to `null`.
 - Errors: `VALIDATION_ERROR`, `NOT_FOUND`, `UNAUTHORIZED`, `MEMBERSHIP_INACTIVE`, `ACCOUNT_SUSPENDED`
 
+### `GET /api/v1/tutor/classes/:id/progress`
+- Access: the owning tutor or admin; moderators are not granted access to individual progress.
+- 200: `{ "class_id": "<class-id>", "sessions_count": 4, "items": [{ "user": { "id": "...", "username": "...", "avatar_url": null }, "attendance": { "present": 1, "absent": 1, "excused": 1, "unmarked": 1, "rate": 50 }, "learn_progress": { "linked_tracks": [], "completed_lessons": 0, "track_linkage_available": false } }] }`
+- Only active enrollments appear. The attendance rate is `present / (present + absent) * 100`, rounded to one decimal; excused and unmarked sessions are excluded. It is `null` when there are no present or absent marks.
+- This endpoint records `class.progress.view` in the audit log.
+- Errors: `VALIDATION_ERROR`, `NOT_FOUND`, `FORBIDDEN`
+
 ## Safeguarding limitation / Question for owner
 Class sessions store only a designated `second_person_id`; the API cannot prove that the person was physically present. This enforces designation and eligibility, not presence. @Anasabubakar: Is designation-only enforcement acceptable for #20, or should #20 wait until a presence field exists?
+
+## Issue #24 decision to flag
+`Class` has no relation to Learn tracks, and #24 does not allow a schema change. To avoid exposing unrelated Learn history as class progress, `learn_progress` reports an empty linked-track set and zero completed lessons until the owner defines/adds a class-to-track mapping. @Anasabubakar: should a future schema issue add class-to-track links before this endpoint reports Learn progress?

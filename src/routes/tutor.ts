@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   archiveClass,
   classAttendanceMatrix,
+  classProgress,
   createClass,
   createSession,
   deleteSession,
@@ -43,5 +44,6 @@ router.patch('/classes/:id/sessions/:sessionId', ...manage, validate(updateSessi
 router.delete('/classes/:id/sessions/:sessionId', ...manage, deleteSession);
 router.put('/sessions/:id/attendance', ...manage, validate(attendanceSchema), markAttendance);
 router.get('/classes/:id/attendance', ...read, classAttendanceMatrix);
+router.get('/classes/:id/progress', ...read, classProgress);
 
 export default router;
