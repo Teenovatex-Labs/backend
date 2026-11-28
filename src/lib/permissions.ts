@@ -4,8 +4,8 @@ import type { Role } from '@prisma/client';
  * Who may do what, in one place. Routes ask for a permission, never for a role, so adding a
  * feature means adding a line here instead of editing shared guards.
  *
- * Staff permissions are held by both moderators and admins. Everything under "admin only" is
- * held by admins alone; moderators get none of it.
+ * Staff permissions are held by both moderators and admins. Admin-only permissions are held by
+ * admins; partner.read is also granted to partners.
  */
 const STAFF_PERMISSIONS = [
   'staff.access', // the admin console itself
@@ -34,22 +34,19 @@ const ADMIN_ONLY_PERMISSIONS = [
   'challenges.manage',
   'challenges.judge',
   'pairing.manage',
+  // Included here for the permission union; the role map grants it to partners separately.
+  'partner.read',
 ] as const;
 
-const PARTNER_PERMISSIONS = ['partner.read'] as const;
-
-export type Permission =
-  | (typeof STAFF_PERMISSIONS)[number]
-  | (typeof ADMIN_ONLY_PERMISSIONS)[number]
-  | (typeof PARTNER_PERMISSIONS)[number];
+export type Permission = (typeof STAFF_PERMISSIONS)[number] | (typeof ADMIN_ONLY_PERMISSIONS)[number];
 
 const PERMISSIONS: Record<Role, readonly Permission[]> = {
   member: [],
   mentor: [],
   tutor: [],
-  partner: PARTNER_PERMISSIONS,
+  partner: ['partner.read'],
   moderator: STAFF_PERMISSIONS,
-  admin: [...STAFF_PERMISSIONS, ...ADMIN_ONLY_PERMISSIONS, ...PARTNER_PERMISSIONS],
+  admin: [...STAFF_PERMISSIONS, ...ADMIN_ONLY_PERMISSIONS],
 };
 
 export const can = (role: Role, permission: Permission): boolean => PERMISSIONS[role].includes(permission);
