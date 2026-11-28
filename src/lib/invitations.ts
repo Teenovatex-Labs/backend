@@ -29,6 +29,13 @@ export const recordAccessAcceptance = async (
   userId: string
 ): Promise<void> => {
   if (!isAccessInvitation(invite)) return;
+  if (invite.role === 'partner') {
+    await tx.partnerProfile.upsert({
+      where: { user_id: userId },
+      create: { user_id: userId },
+      update: { approved_by: null, approved_at: null },
+    });
+  }
   await tx.auditLog.create({
     data: {
       actor_id: userId,

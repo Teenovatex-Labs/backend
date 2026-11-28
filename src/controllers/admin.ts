@@ -237,6 +237,15 @@ export const setRole = async (req: AuthRequest, res: Response): Promise<void> =>
   const target = await prisma.user.findUnique({ where: { id }, select: { role: true } });
   if (!target) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   await prisma.$transaction(async (tx) => {
+    if (role === 'partner') {
+      const profile = await tx.partnerProfile.findUnique({
+        where: { user_id: id },
+        select: { approved_by: true, approved_at: true },
+      });
+      if (!profile?.approved_by || !profile.approved_at) {
+        throw new HttpError(409, 'PARTNER_PROFILE_REQUIRED', 'An approved partner profile is required before assigning the partner role');
+      }
+    }
     await tx.user.update({ where: { id }, data: { role } });
     await audit(me.id, 'user.role', { type: 'user', id }, { from: target.role, to: role }, tx);
   });

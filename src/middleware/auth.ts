@@ -62,6 +62,16 @@ export const requirePermission =
       res.status(403).json({ error: 'You do not have access to this', code: 'FORBIDDEN' });
       return;
     }
+    if (user.role === 'partner' && permissions.includes('partner.read')) {
+      const profile = await prisma.partnerProfile.findUnique({
+        where: { user_id: req.userId },
+        select: { approved_by: true, approved_at: true },
+      });
+      if (profile && (!profile.approved_by || !profile.approved_at)) {
+        res.status(403).json({ error: 'An approved partner profile is required to access this resource', code: 'PARTNER_PROFILE_REQUIRED' });
+        return;
+      }
+    }
     next();
   };
 
