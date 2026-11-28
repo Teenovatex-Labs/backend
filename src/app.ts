@@ -1,4 +1,5 @@
 import './config.js';
+import partnerRouter from './routes/partner.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -7,7 +8,6 @@ import { prisma } from './db.js';
 import { globalLimiter } from './middleware/rateLimiter.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 import authRouter from './routes/auth.js';
-import partnerRouter from './routes/partner.js';
 import usersRouter from './routes/users.js';
 import projectsRouter from './routes/projects.js';
 import votesRouter from './routes/votes.js';

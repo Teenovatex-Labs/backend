@@ -41,10 +41,10 @@ const ADMIN_ONLY_PERMISSIONS = [
 export type Permission = (typeof STAFF_PERMISSIONS)[number] | (typeof ADMIN_ONLY_PERMISSIONS)[number];
 
 const PERMISSIONS: Record<Role, readonly Permission[]> = {
+  partner: ['partner.read'],
   member: [],
   mentor: [],
   tutor: [],
-  partner: ['partner.read'],
   moderator: STAFF_PERMISSIONS,
   admin: [...STAFF_PERMISSIONS, ...ADMIN_ONLY_PERMISSIONS],
 };
