@@ -24,6 +24,8 @@ const STAFF_PERMISSIONS = [
 const ADMIN_ONLY_PERMISSIONS = [
   'users.set_role',
   'settings.manage',
+  // Included here for the permission union; the role map grants it to partners separately.
+  'partner.read',
   // Added now so the admissions, recognition and pairing work can use them without editing this file's shape.
   'applications.review',
   'applications.window',
@@ -34,8 +36,6 @@ const ADMIN_ONLY_PERMISSIONS = [
   'challenges.manage',
   'challenges.judge',
   'pairing.manage',
-  // Included here for the permission union; the role map grants it to partners separately.
-  'partner.read',
 ] as const;
 
 export type Permission = (typeof STAFF_PERMISSIONS)[number] | (typeof ADMIN_ONLY_PERMISSIONS)[number];
