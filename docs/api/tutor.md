@@ -1,6 +1,6 @@
 # Tutor classes API
 
-Owner issue: #20   Status: built
+Owner issues: #20, #22   Status: built
 
 ## Access
 `tutor.classes.manage` is available to tutors and admins. Tutors can only manage their own classes; admins can manage all classes. `tutor.classes.read` is available to tutors, moderators, and admins. Tutors see their own classes; moderators and admins can read all classes. Suspended accounts cannot access these routes.
@@ -55,6 +55,26 @@ Browser clients use the API at `/api/v1/tutor/*`. Configure both `https://tutors
 - A session with recorded attendance cannot be deleted.
 - Errors: `VALIDATION_ERROR`, `CLASS_ARCHIVED`, `SECOND_PERSON_REQUIRED`, `SECOND_PERSON_INVALID`, `SESSION_HAS_ATTENDANCE`, `NOT_FOUND`, and content-filter codes.
 - Audits: `class.session.update`, `class.session.delete`
+
+### `PUT /api/v1/tutor/sessions/:id/attendance`
+- Access: the owning tutor only; admins and other tutors cannot mark attendance.
+- Body: `{ "attendance": [{ "user_id": "<active-enrollment-user-id>", "status": "present" }] }`; status is `present`, `absent`, or `excused`. Each member may appear once per request.
+- 200: `{ "sessionId": "<session-id>", "updated": 1 }`
+- Only active class enrollments may be marked. The batch is atomic.
+- Errors: `VALIDATION_ERROR`, `NOT_FOUND`, `FORBIDDEN`, `MEMBER_NOT_ENROLLED`, `CLASS_ARCHIVED`
+- Audit: `attendance.mark`
+
+### `GET /api/v1/tutor/classes/:id/attendance`
+- Access: the owning tutor only.
+- 200: `{ "sessions": [{ "id": "<session-id>", "starts_at": "...", "ends_at": "..." }], "items": [{ "user": { "id": "...", "username": "...", "avatar_url": null }, "attendance": [{ "session_id": "...", "status": "present", "marked_at": "..." }], "summary": { "present": 1, "absent": 0, "excused": 0, "unmarked": 0 } }] }`
+- Rows contain only active enrollments; an unmarked session has `status` and `marked_at` set to `null`.
+- Errors: `VALIDATION_ERROR`, `NOT_FOUND`, `FORBIDDEN`
+
+### `GET /api/v1/classes/:id/my-attendance`
+- Access: the authenticated active member, with an active enrollment in the class.
+- 200: `{ "class_id": "<class-id>", "attendance": [{ "session_id": "...", "starts_at": "...", "ends_at": "...", "status": "present", "marked_at": "..." }], "summary": { "present": 1, "absent": 0, "excused": 0, "unmarked": 0 } }`
+- Only the requesting member's attendance is returned. Unmarked sessions have `status` and `marked_at` set to `null`.
+- Errors: `VALIDATION_ERROR`, `NOT_FOUND`, `UNAUTHORIZED`, `MEMBERSHIP_INACTIVE`, `ACCOUNT_SUSPENDED`
 
 ## Safeguarding limitation / Question for owner
 Class sessions store only a designated `second_person_id`; the API cannot prove that the person was physically present. This enforces designation and eligibility, not presence. @Anasabubakar: Is designation-only enforcement acceptable for #20, or should #20 wait until a presence field exists?
