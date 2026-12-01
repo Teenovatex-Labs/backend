@@ -27,7 +27,7 @@ import {
   MAX_VERIFICATION_ATTEMPTS,
 } from '../lib/verification.js';
 import { MIN_AGE, ageOn, toDbDate } from '../lib/age.js';
-import { checkInvitation, consumeInvitation, gateIsOn, inviteMessage, onboardingStart } from '../lib/invitations.js';
+import { checkInvitation, consumeInvitation, gateIsOn, inviteMessage, isAccessInvitation, onboardingStart, recordAccessAcceptance } from '../lib/invitations.js';
 import { permissionsFor } from '../lib/permissions.js';
 import type { Role } from '@prisma/client';
 const REMOVED_MESSAGE = 'This account is no longer active. If you think this is a mistake, contact the TeenovateX team.';
@@ -133,7 +133,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
       if (invite && !(await consumeInvitation(tx, invite.id, existingByEmail.id, invite.used_by === existingByEmail.id))) throw new InviteTaken();
       return tx.user.update({
         where: { id: existingByEmail.id },
-        data: { full_name, username, password_hash, birth_date: toDbDate(birth_date), timezone, ...(invite && onboardingStart()) },
+        data: { full_name, username, password_hash, birth_date: toDbDate(birth_date), timezone, ...(invite?.role === 'member' && onboardingStart()) },
       });
     }).catch(inviteTakenTo409(res));
     if (!user) return;
@@ -156,11 +156,13 @@ export const register = async (req: Request, res: Response): Promise<void> => {
   const password_hash = await bcrypt.hash(password, 12);
   const user = await prisma.$transaction(async (tx) => {
     const created = await tx.user.create({
-      data: { full_name, username, email, password_hash, birth_date: toDbDate(birth_date), timezone, settings: { create: {} }, ...(invite && onboardingStart()) },
+      data: { full_name, username, email, password_hash, birth_date: toDbDate(birth_date), timezone, settings: { create: {} }, ...(invite?.role === 'member' && onboardingStart()) },
     });
     if (invite) {
       if (!(await consumeInvitation(tx, invite.id, created.id, false))) throw new InviteTaken();
-      await tx.membershipEvent.create({ data: { user_id: created.id, to_status: 'onboarding', reason: 'Joined with an invitation' } });
+      if (invite.role === 'member') {
+        await tx.membershipEvent.create({ data: { user_id: created.id, to_status: 'onboarding', reason: 'Joined with an invitation' } });
+      }
     }
     return created;
   }).catch(inviteTakenTo409(res));
@@ -204,14 +206,24 @@ export const verifyEmail = async (req: Request, res: Response): Promise<void> =>
     return;
   }
 
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      email_verified: true,
-      verification_code_hash: null,
-      verification_code_expires_at: null,
-      verification_attempts: 0,
-    },
+  const accessInvite = await prisma.invitation.findFirst({
+    where: { used_by: user.id, source: 'admin', role: { in: ['tutor', 'partner'] }, used_at: { not: null }, revoked_at: null },
+    orderBy: { created_at: 'desc' },
+  });
+  const acceptedAccessInvite =
+    user.membership_status !== 'removed' && accessInvite?.email.toLowerCase() === user.email.toLowerCase() ? accessInvite : null;
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: user.id },
+      data: {
+        email_verified: true,
+        verification_code_hash: null,
+        verification_code_expires_at: null,
+        verification_attempts: 0,
+        ...(acceptedAccessInvite && { role: acceptedAccessInvite.role }),
+      },
+    });
+    if (acceptedAccessInvite) await recordAccessAcceptance(tx, acceptedAccessInvite, user.id);
   });
 
   if (user.membership_status === 'removed') {
@@ -527,10 +539,14 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
               verification_code_expires_at: null,
               verification_attempts: 0,
             }),
-            ...(invite && onboardingStart()),
+            ...(invite?.role === 'member' && onboardingStart()),
+            ...(invite && isAccessInvitation(invite) && { role: invite.role }),
           },
         });
-        if (invite) await tx.membershipEvent.create({ data: { user_id: updated.id, to_status: 'onboarding', reason: 'Joined with an invitation' } });
+        if (invite?.role === 'member') {
+          await tx.membershipEvent.create({ data: { user_id: updated.id, to_status: 'onboarding', reason: 'Joined with an invitation' } });
+        }
+        if (invite && isAccessInvitation(invite)) await recordAccessAcceptance(tx, invite, updated.id);
         return updated;
       }).catch(inviteTakenTo409(res));
       if (!linked) return;
@@ -561,12 +577,16 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
             avatar_url: payload.picture ?? null,
             email_verified: true,
             settings: { create: {} },
-            ...(invite && onboardingStart()),
+            ...(invite?.role === 'member' && onboardingStart()),
+            ...(invite && isAccessInvitation(invite) && { role: invite.role }),
           },
         });
         if (invite) {
           if (!(await consumeInvitation(tx, invite.id, u.id, false))) throw new InviteTaken();
-          await tx.membershipEvent.create({ data: { user_id: u.id, to_status: 'onboarding', reason: 'Joined with an invitation' } });
+          if (invite.role === 'member') {
+            await tx.membershipEvent.create({ data: { user_id: u.id, to_status: 'onboarding', reason: 'Joined with an invitation' } });
+          }
+          if (isAccessInvitation(invite)) await recordAccessAcceptance(tx, invite, u.id);
         }
         return u;
       }).catch(inviteTakenTo409(res));

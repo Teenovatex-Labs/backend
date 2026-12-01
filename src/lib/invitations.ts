@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import type { Invitation } from '@prisma/client';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
 import { needsGuardian } from './guardian.js';
@@ -17,6 +18,28 @@ export const inviteMessage: Record<InviteProblem, string> = {
   INVITE_USED: 'This invitation has already been used.',
 };
 
+export const isAccessInvitation = (
+  invite: Pick<Invitation, 'source' | 'role'>
+): invite is Pick<Invitation, 'source' | 'role'> & { source: 'admin'; role: 'tutor' | 'partner' } =>
+  invite.source === 'admin' && (invite.role === 'tutor' || invite.role === 'partner');
+
+export const recordAccessAcceptance = async (
+  tx: Prisma.TransactionClient,
+  invite: Pick<Invitation, 'id' | 'source' | 'role'>,
+  userId: string
+): Promise<void> => {
+  if (!isAccessInvitation(invite)) return;
+  await tx.auditLog.create({
+    data: {
+      actor_id: userId,
+      action: 'access.accept',
+      target_type: 'user',
+      target_id: userId,
+      meta: { invitation_id: invite.id, role: invite.role },
+    },
+  });
+};
+
 /**
  * Looks the invitation up and checks it is usable for this email. Nothing is consumed here.
  * Returns the row, or the reason it cannot be used. `retryUserId` lets the person who already
@@ -25,9 +48,13 @@ export const inviteMessage: Record<InviteProblem, string> = {
 export const checkInvitation = async (token: string | undefined, email: string, retryUserId?: string) => {
   if (!token) return { problem: 'INVITE_REQUIRED' as InviteProblem };
   const invite = await prisma.invitation.findUnique({ where: { token_hash: hashToken(token) } });
-  if (!invite || invite.revoked_at || invite.expires_at <= new Date() || invite.role !== 'member') {
+  if (!invite || invite.revoked_at || invite.expires_at <= new Date()) {
     return { problem: 'INVITE_INVALID' as InviteProblem };
   }
+  if (!(invite.source === 'application' && invite.role === 'member') && !isAccessInvitation(invite)) {
+    return { problem: 'INVITE_INVALID' as InviteProblem };
+  }
+  if (invite.source === 'admin' && invite.application_id) return { problem: 'INVITE_INVALID' as InviteProblem };
   if (invite.email.toLowerCase() !== email.toLowerCase()) return { problem: 'INVITE_EMAIL_MISMATCH' as InviteProblem };
   if (invite.used_at && invite.used_by !== retryUserId) return { problem: 'INVITE_USED' as InviteProblem };
   // Under the guardian age, the account stays locked until the guardian has confirmed.
