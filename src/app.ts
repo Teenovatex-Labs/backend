@@ -1,4 +1,5 @@
 import './config.js';
+import partnerRouter from './routes/partner.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -74,6 +75,7 @@ app.use(globalLimiter);
 
 const v1 = '/api/v1';
 app.use(`${v1}/auth`, authRouter);
+app.use(`${v1}/partner`, partnerRouter);
 app.use(`${v1}/users`, usersRouter);
 app.use(`${v1}/projects`, projectsRouter);
 app.use(`${v1}/projects`, labsDeepRouter);
