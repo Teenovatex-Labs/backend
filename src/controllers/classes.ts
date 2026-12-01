@@ -6,6 +6,7 @@ import { HttpError } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { createNotification } from '../lib/notify.js';
 import { ageOn, MIN_AGE } from '../lib/age.js';
+import { syncClassChatMember } from '../lib/classChat.js';
 
 type Actor = { id: string; role: Role; membership_status: string; email_verified: boolean; suspended_until: Date | null };
 type ClassRecord = { id: string; tutor_id: string; capacity: number; status: string; join_code: string | null };
@@ -183,6 +184,7 @@ const updateEnrollment = async (
       if (occupied > row.capacity) throw new HttpError(409, 'CLASS_FULL', 'This class has reached capacity');
     }
     await tx.enrollment.update({ where: { id: enrollment.id }, data: { status: nextStatus } });
+    await syncClassChatMember(tx, row.id, userId, nextStatus === 'active');
     await audit(actor.id, `class.enrollment.${nextStatus === 'active' ? 'approve' : 'remove'}`, { type: 'enrollment', id: enrollment.id }, undefined, tx);
     return { enrollmentId: enrollment.id, userId: enrollment.user_id, classId: row.id };
   });

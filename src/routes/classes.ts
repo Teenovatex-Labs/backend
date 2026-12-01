@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { getClassChatForStaff } from '../controllers/messages.js';
 import { joinClass, listMyClasses, getMyClass, listRoster, approveEnrollment, removeEnrollment } from '../controllers/classes.js';
 import { myAttendance } from '../controllers/tutor.js';
 import { requireActiveMember, requireAuth, requirePermission, requireRole } from '../middleware/auth.js';
@@ -15,5 +16,6 @@ router.get('/classes/:id/my-attendance', ...member, myAttendance);
 router.get('/tutor/classes/:id/roster', requireAuth, requirePermission('tutor.classes.read'), listRoster);
 router.post('/tutor/classes/:id/roster/:userId/approve', requireAuth, requirePermission('tutor.classes.manage'), approveEnrollment);
 router.post('/tutor/classes/:id/roster/:userId/remove', requireAuth, requirePermission('tutor.classes.manage'), removeEnrollment);
+router.get('/admin/classes/:id/chat', requireAuth, requirePermission('staff.access'), getClassChatForStaff);
 
 export default router;
