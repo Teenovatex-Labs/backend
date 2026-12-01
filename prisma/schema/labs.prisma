@@ -13,6 +13,9 @@ model Project {
   tags              String[]
   vote_count        Int      @default(0)
   hidden            Boolean  @default(false)
+  showcase_opt_in      Boolean   @default(false)
+  showcase_opted_in_at DateTime?
+  showcase_opted_in_by String?
   created_at        DateTime @default(now())
   updated_at        DateTime @updatedAt
 
@@ -25,6 +28,7 @@ model Project {
   join_requests LabJoinRequest[]
   chat          Conversation?
 
+  @@index([hidden, showcase_opt_in, showcase_opted_in_at])
   @@map("projects")
 }
 

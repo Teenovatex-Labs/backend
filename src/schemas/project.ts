@@ -13,4 +13,4 @@ export const createProjectSchema = z.object({
   tags: z.array(z.string()).max(10).optional(),
 });
 
-export const updateProjectSchema = createProjectSchema.partial();
+export const updateProjectSchema = createProjectSchema.partial().extend({ showcase_opt_in: z.boolean().optional() });
