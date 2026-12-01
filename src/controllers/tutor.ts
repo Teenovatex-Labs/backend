@@ -494,3 +494,50 @@ export const myAttendance = async (req: AuthRequest, res: Response): Promise<voi
   });
   res.json({ class_id: enrollment.class_id, attendance, summary: attendanceCounts(attendance.map(({ status }) => status)) });
 };
+
+export const classProgress = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId);
+  if (!['tutor', 'admin'].includes(actor.role)) throw new HttpError(403, 'FORBIDDEN', 'Tutor or admin access is required');
+  const classId = String(req.params.id);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(classId)) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Class ID must be a UUID');
+  }
+  const classRow = await classForSessionAccess(actor, classId, false);
+  const [sessions, enrollments, records] = await prisma.$transaction([
+    prisma.classSession.findMany({
+      where: { class_id: classId },
+      select: { id: true },
+    }),
+    prisma.enrollment.findMany({
+      where: { class_id: classId, status: 'active' },
+      orderBy: { joined_at: 'asc' },
+      select: { user: { select: { id: true, username: true, avatar_url: true } } },
+    }),
+    prisma.attendance.findMany({
+      where: { session: { class_id: classId } },
+      select: { session_id: true, user_id: true, status: true },
+    }),
+  ]);
+  const byStudentSession = new Map(records.map((record) => [`${record.user_id}:${record.session_id}`, record.status]));
+  const items = enrollments.map(({ user }) => {
+    const statuses = sessions.map((session) => byStudentSession.get(`${user.id}:${session.id}`) ?? null);
+    const present = statuses.filter((status) => status === 'present').length;
+    const absent = statuses.filter((status) => status === 'absent').length;
+    const excused = statuses.filter((status) => status === 'excused').length;
+    const unmarked = statuses.filter((status) => status === null).length;
+    const counted = present + absent;
+    return {
+      user,
+      attendance: {
+        present,
+        absent,
+        excused,
+        unmarked,
+        rate: counted ? Math.round((present / counted) * 1000) / 10 : null,
+      },
+      learn_progress: { linked_tracks: [], completed_lessons: 0, track_linkage_available: false },
+    };
+  });
+  await audit(actor.id, 'class.progress.view', { type: 'class', id: classRow.id });
+  res.json({ class_id: classRow.id, sessions_count: sessions.length, items });
+};
