@@ -94,6 +94,8 @@ model User {
   classes_taught      Class[]              @relation("ClassTutor")
   class_enrollments   Enrollment[]         @relation("ClassEnrollment")
   class_attendance    Attendance[]         @relation("ClassAttendance")
+  submissions         Submission[]          @relation("SubmissionUser")
+  grades_given        Grade[]                @relation("GradeGrader")
   inactivity_reviews  InactivityReview[]
 
   // Optional topics a member picks for themselves; admins use them to suggest pairings.

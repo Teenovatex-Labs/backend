@@ -94,4 +94,65 @@ describe('class assignments', () => {
       max_points: 10,
     })).status).toBe(404);
   });
+
+  it('keeps submissions private, flags late work, and returns audited grades', async () => {
+    const tutor = await makeUser({ role: 'tutor' });
+    const otherTutor = await makeUser({ role: 'tutor' });
+    const member = await makeUser();
+    const otherMember = await makeUser();
+    const classRecord = await createOpenClass(tutor.auth);
+    await prisma.enrollment.createMany({
+      data: [
+        { class_id: classRecord.id, user_id: member.user.id, status: 'active' },
+        { class_id: classRecord.id, user_id: otherMember.user.id, status: 'active' },
+      ],
+    });
+    const assignmentPath = `/api/v1/tutor/classes/${classRecord.id}/assignments`;
+    const created = await request(app).post(assignmentPath).set(tutor.auth).send({
+      title: 'Design task',
+      instructions: 'Create a small design.',
+      due_at: '2020-01-01T10:00:00.000Z',
+      max_points: 10,
+      status: 'published',
+    });
+    expect(created.status).toBe(201);
+    const assignmentId = created.body.id as string;
+    const studentPath = `/api/v1/classes/${classRecord.id}/assignments/${assignmentId}/submission`;
+
+    const submitted = await request(app).post(studentPath).set(member.auth).send({ text: 'My completed work' });
+    expect(submitted.status).toBe(201);
+    expect(submitted.body.submission.is_late).toBe(true);
+    const duplicate = await request(app).post(studentPath).set(member.auth).send({ text: 'Duplicate' });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.code).toBe('SUBMISSION_EXISTS');
+    const updatedSubmission = await request(app).patch(studentPath).set(member.auth).send({ text: 'Updated late work' });
+    expect(updatedSubmission.status).toBe(200);
+    expect(updatedSubmission.body.submission.is_late).toBe(true);
+    expect((await request(app).get(studentPath).set(otherMember.auth)).body.submission).toBeNull();
+
+    const submissionsPath = `${assignmentPath}/${assignmentId}/submissions`;
+    const listed = await request(app).get(submissionsPath).set(tutor.auth);
+    expect(listed.status).toBe(200);
+    expect(listed.body.items).toHaveLength(1);
+    expect(listed.body.items[0].user.id).toBe(member.user.id);
+    expect(listed.body.items[0].text).toBe('Updated late work');
+
+    const gradePath = `${submissionsPath}/${submitted.body.submission.id}/grade`;
+    expect((await request(app).patch(gradePath).set(otherTutor.auth).send({ points: 8, feedback: 'Good work' })).status).toBe(404);
+    expect((await request(app).patch(gradePath).set(tutor.auth).send({ points: 11, feedback: 'Too many points' })).status).toBe(400);
+    const personalInfo = await request(app).patch(gradePath).set(tutor.auth).send({
+      points: 8,
+      feedback: 'Contact learner@example.com',
+    });
+    expect(personalInfo.status).toBe(400);
+
+    const graded = await request(app).patch(gradePath).set(tutor.auth).send({ points: 8, feedback: 'Good work' });
+    expect(graded.status).toBe(200);
+    expect(graded.body.status).toBe('returned');
+    const ownResult = await request(app).get(studentPath).set(member.auth);
+    expect(ownResult.body.submission.grade).toMatchObject({ points: 8, feedback: 'Good work' });
+    expect((await request(app).get(studentPath).set(otherMember.auth)).body.submission).toBeNull();
+    expect(await prisma.auditLog.count({ where: { action: 'grade.set' } })).toBe(1);
+    expect(await prisma.notification.count({ where: { user_id: member.user.id, type: 'assignment_grade' } })).toBe(1);
+  });
 });
