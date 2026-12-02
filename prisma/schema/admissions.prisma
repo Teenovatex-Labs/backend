@@ -313,7 +313,8 @@ model Invitation {
   created_by     String?
   created_at     DateTime     @default(now())
 
-  application Application? @relation(fields: [application_id], references: [id])
+  application   Application?         @relation(fields: [application_id], references: [id])
+  role_approval RoleApprovalRequest?
 
   @@index([email])
   @@map("invitations")

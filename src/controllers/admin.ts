@@ -7,6 +7,7 @@ import { HttpError } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { createNotification } from '../lib/notify.js';
 import { publish } from '../lib/realtime.js';
+import { requiresTwoAdminApproval } from '../lib/roleApproval.js';
 import { deletePrivateImage, signedImageUrl } from '../middleware/upload.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -236,6 +237,9 @@ export const setRole = async (req: AuthRequest, res: Response): Promise<void> =>
   if (me.id === id) throw new HttpError(400, 'INVALID', "You can't change your own role");
   const target = await prisma.user.findUnique({ where: { id }, select: { role: true } });
   if (!target) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
+  if (target.role !== role && requiresTwoAdminApproval(role)) {
+    throw new HttpError(409, 'VETTING_REQUIRED', `Granting the ${role} role requires recorded vetting checks and two-admin approval`);
+  }
   await prisma.$transaction(async (tx) => {
     await tx.user.update({ where: { id }, data: { role } });
     await audit(me.id, 'user.role', { type: 'user', id }, { from: target.role, to: role }, tx);

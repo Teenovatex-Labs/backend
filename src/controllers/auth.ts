@@ -220,10 +220,16 @@ export const verifyEmail = async (req: Request, res: Response): Promise<void> =>
         verification_code_hash: null,
         verification_code_expires_at: null,
         verification_attempts: 0,
-        ...(acceptedAccessInvite && { role: acceptedAccessInvite.role }),
       },
     });
-    if (acceptedAccessInvite) await recordAccessAcceptance(tx, acceptedAccessInvite, user.id);
+    if (acceptedAccessInvite) {
+      await recordAccessAcceptance(tx, acceptedAccessInvite, {
+        id: user.id,
+        role: user.role,
+        email_verified: true,
+        membership_status: user.membership_status,
+      });
+    }
   });
 
   if (user.membership_status === 'removed') {
@@ -540,13 +546,15 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
               verification_attempts: 0,
             }),
             ...(invite?.role === 'member' && onboardingStart()),
-            ...(invite && isAccessInvitation(invite) && { role: invite.role }),
           },
         });
         if (invite?.role === 'member') {
           await tx.membershipEvent.create({ data: { user_id: updated.id, to_status: 'onboarding', reason: 'Joined with an invitation' } });
         }
-        if (invite && isAccessInvitation(invite)) await recordAccessAcceptance(tx, invite, updated.id);
+        if (invite && isAccessInvitation(invite) && updated.membership_status !== 'removed') {
+          const outcome = await recordAccessAcceptance(tx, invite, updated);
+          if (outcome.applied) updated.role = invite.role;
+        }
         return updated;
       }).catch(inviteTakenTo409(res));
       if (!linked) return;
@@ -578,7 +586,6 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
             email_verified: true,
             settings: { create: {} },
             ...(invite?.role === 'member' && onboardingStart()),
-            ...(invite && isAccessInvitation(invite) && { role: invite.role }),
           },
         });
         if (invite) {
@@ -586,7 +593,10 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
           if (invite.role === 'member') {
             await tx.membershipEvent.create({ data: { user_id: u.id, to_status: 'onboarding', reason: 'Joined with an invitation' } });
           }
-          if (isAccessInvitation(invite)) await recordAccessAcceptance(tx, invite, u.id);
+          if (isAccessInvitation(invite)) {
+            const outcome = await recordAccessAcceptance(tx, invite, u);
+            if (outcome.applied) u.role = invite.role;
+          }
         }
         return u;
       }).catch(inviteTakenTo409(res));
