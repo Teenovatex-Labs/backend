@@ -105,6 +105,7 @@ model User {
   safeguarding_cleared_at DateTime?
   safeguarding_cleared_by String?
   season_totals           SeasonTotal[]
+  role_approvals          RoleApprovalRequest[] @relation("RoleApprovalTargetUser")
 
   @@map("users")
 }

@@ -1,0 +1,65 @@
+// Generic two-admin approval and vetting records for privileged access roles (tutor, partner).
+// Only photo ID check metadata is ever stored — never an ID copy, file, or image.
+
+enum RoleApprovalTarget {
+  tutor
+  partner
+}
+
+enum RoleApprovalStatus {
+  pending
+  first_approved
+  approved
+  rejected
+}
+
+model RoleApprovalRequest {
+  id                 String             @id @default(uuid())
+  target_role        RoleApprovalTarget
+  status             RoleApprovalStatus @default(pending)
+  user_id            String?
+  invitation_id      String?            @unique
+  requested_by       String?
+  first_approved_by  String?
+  first_approved_at  DateTime?
+  second_approved_by String?
+  second_approved_at DateTime?
+  rejected_by        String?
+  rejected_at        DateTime?
+  rejection_reason   String?
+  applied_at         DateTime?
+  created_at         DateTime           @default(now())
+  updated_at         DateTime           @updatedAt
+
+  user       User?             @relation("RoleApprovalTargetUser", fields: [user_id], references: [id], onDelete: Cascade)
+  invitation Invitation?       @relation(fields: [invitation_id], references: [id], onDelete: SetNull)
+  vetting    RoleVettingCheck?
+
+  @@index([target_role, status])
+  @@index([user_id, target_role])
+  @@map("role_approval_requests")
+}
+
+model RoleVettingCheck {
+  id                          String    @id @default(uuid())
+  approval_id                 String    @unique
+  // Photo ID metadata only (type, date, checker) — never store an ID image or document copy.
+  photo_id_type               String
+  photo_id_checked_at         DateTime
+  photo_id_checked_by         String
+  // Structured list of at least two references (at least one adult who knows the candidate).
+  references                  Json
+  code_of_conduct_accepted    Boolean
+  code_of_conduct_at          DateTime
+  // Optional police clearance (or equivalent), permitted only for tutors aged 18+.
+  police_clearance_checked    Boolean   @default(false)
+  police_clearance_checked_at DateTime?
+  police_clearance_note       String?
+  recorded_by                 String
+  recorded_at                 DateTime  @default(now())
+  updated_at                  DateTime  @updatedAt
+
+  approval RoleApprovalRequest @relation(fields: [approval_id], references: [id], onDelete: Cascade)
+
+  @@map("role_vetting_checks")
+}

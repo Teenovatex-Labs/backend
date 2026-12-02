@@ -5,13 +5,27 @@ import { HttpError } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { INVITE_DAYS, newInvitation } from '../lib/admissions.js';
 import { sendAccessInvitation } from '../lib/accessEmail.js';
-import type { InviteRole, Role } from '@prisma/client';
+import {
+  approveRoleRequest,
+  createApprovalForInvitation,
+  createRoleApproval,
+  getRoleApproval,
+  listRoleApprovals,
+  recordVetting,
+  rejectApprovalForInvitation,
+  rejectRoleRequest,
+  requiresTwoAdminApproval,
+  type VettingInput,
+} from '../lib/roleApproval.js';
+import type { InviteRole, Role, RoleApprovalStatus, RoleApprovalTarget } from '@prisma/client';
 
 const accessRoles: Role[] = ['tutor', 'partner', 'moderator', 'admin'];
+const approvalStatuses = new Set<string>(['pending', 'first_approved', 'approved', 'rejected']);
+const approvalTargets = new Set<string>(['tutor', 'partner']);
 
 export const listAccess = async (_req: AuthRequest, res: Response): Promise<void> => {
   const now = new Date();
-  const [users, invitations] = await Promise.all([
+  const [users, invitations, pendingApprovals, firstApprovedApprovals] = await Promise.all([
     prisma.user.findMany({
       where: { role: { in: accessRoles } },
       orderBy: { created_at: 'asc' },
@@ -22,6 +36,8 @@ export const listAccess = async (_req: AuthRequest, res: Response): Promise<void
       orderBy: { created_at: 'desc' },
       select: { id: true, email: true, role: true, expires_at: true, created_at: true },
     }),
+    listRoleApprovals({ status: 'pending' }),
+    listRoleApprovals({ status: 'first_approved' }),
   ]);
 
   res.json({
@@ -30,6 +46,7 @@ export const listAccess = async (_req: AuthRequest, res: Response): Promise<void
       status: suspended_until && suspended_until > now ? 'suspended' : !email_verified || membership_status !== 'active' ? 'pending' : 'active',
     })),
     pending_invites: invitations.map((invite) => ({ ...invite, status: 'pending' as const })),
+    pending_approvals: [...pendingApprovals, ...firstApprovedApprovals].sort((a, b) => b.created_at.localeCompare(a.created_at)),
   });
 };
 
@@ -53,7 +70,12 @@ export const createAccessInvite = async (req: AuthRequest, res: Response): Promi
       select: { id: true, email: true, role: true, expires_at: true, created_at: true },
     });
     await audit(req.userId!, 'access.invite', { type: 'invitation', id: row.id }, { role }, tx);
-    return row;
+    let approval_id: string | null = null;
+    if (requiresTwoAdminApproval(role)) {
+      const approval = await createApprovalForInvitation(tx, row.id, role, req.userId!);
+      approval_id = approval.id;
+    }
+    return { ...row, approval_id };
   });
 
   try {
@@ -67,6 +89,9 @@ export const createAccessInvite = async (req: AuthRequest, res: Response): Promi
       });
       if (count === 1) {
         await audit(req.userId!, 'access.revoke', { type: 'invitation', id: created.id }, { role, reason: 'email_failed' }, tx);
+        if (requiresTwoAdminApproval(role)) {
+          await rejectApprovalForInvitation(tx, created.id, req.userId!, 'email_failed');
+        }
       }
     });
     throw new HttpError(502, 'EMAIL_FAILED', 'The invitation email could not be sent; the invitation was revoked');
@@ -91,7 +116,46 @@ export const revokeAccessInvite = async (req: AuthRequest, res: Response): Promi
     });
     if (count !== 1) throw new HttpError(409, 'INVITE_UNAVAILABLE', 'This invitation has already been used or revoked');
     await audit(req.userId!, 'access.revoke', { type: 'invitation', id }, { role: invite.role }, tx);
+    if (requiresTwoAdminApproval(invite.role)) {
+      await rejectApprovalForInvitation(tx, id, req.userId!, 'invitation_revoked');
+    }
   });
 
   res.json({ id, revoked_at: revokedAt.toISOString() });
+};
+
+export const listApprovals = async (req: AuthRequest, res: Response): Promise<void> => {
+  const rawStatus = typeof req.query.status === 'string' ? req.query.status : undefined;
+  const rawRole = typeof req.query.role === 'string' ? req.query.role : undefined;
+  const status = rawStatus && approvalStatuses.has(rawStatus) ? (rawStatus as RoleApprovalStatus) : undefined;
+  const role = rawRole && approvalTargets.has(rawRole) ? (rawRole as RoleApprovalTarget) : undefined;
+  const items = await listRoleApprovals({ status, role });
+  res.json({ items });
+};
+
+export const createApproval = async (req: AuthRequest, res: Response): Promise<void> => {
+  const { user_id, role } = req.body as { user_id: string; role: RoleApprovalTarget };
+  const approval = await createRoleApproval(req.userId!, user_id, role);
+  res.status(201).json(approval);
+};
+
+export const getApproval = async (req: AuthRequest, res: Response): Promise<void> => {
+  const approval = await getRoleApproval(String(req.params.id));
+  res.json(approval);
+};
+
+export const recordApprovalVetting = async (req: AuthRequest, res: Response): Promise<void> => {
+  const approval = await recordVetting(req.userId!, String(req.params.id), req.body as VettingInput);
+  res.json(approval);
+};
+
+export const approveApproval = async (req: AuthRequest, res: Response): Promise<void> => {
+  const approval = await approveRoleRequest(req.userId!, String(req.params.id));
+  res.json(approval);
+};
+
+export const rejectApproval = async (req: AuthRequest, res: Response): Promise<void> => {
+  const { reason } = req.body as { reason: string };
+  const approval = await rejectRoleRequest(req.userId!, String(req.params.id), reason);
+  res.json(approval);
 };
