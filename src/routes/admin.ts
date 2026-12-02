@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { listAttachments, reviewAttachment, listAudit, listReports, listUsers, resolveReport, setRole, stats, suspendUser, unsuspendUser } from '../controllers/admin.js';
+import { listUnconfirmedPresenceSessions } from '../controllers/tutor.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import * as content from '../controllers/adminContent.js';
@@ -11,6 +12,7 @@ router.use(requireAuth, requirePermission('staff.access'));
 router.get('/stats', requirePermission('analytics.read'), stats);
 router.get('/reports', requirePermission('reports.read'), listReports);
 router.post('/reports/:id/resolve', requirePermission('reports.resolve'), validate(resolveReportSchema), resolveReport);
+router.get('/sessions/unconfirmed-presence', requirePermission('reports.read'), listUnconfirmedPresenceSessions);
 router.get('/users', requirePermission('users.read'), listUsers);
 router.post('/users/:id/suspend', requirePermission('users.suspend'), validate(suspendSchema), suspendUser);
 router.post('/users/:id/unsuspend', requirePermission('users.suspend'), unsuspendUser);

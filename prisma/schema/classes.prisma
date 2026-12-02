@@ -48,22 +48,29 @@ model Class {
 }
 
 model ClassSession {
-  id               String   @id @default(uuid())
-  class_id         String
-  starts_at        DateTime
-  ends_at          DateTime
+  id                         String    @id @default(uuid())
+  class_id                   String
+  starts_at                  DateTime
+  ends_at                    DateTime
   // The host adds the meeting link; links are allowed in classes.
-  meeting_url      String?
-  notes            String?
+  meeting_url                String?
+  notes                      String?
   // Required when an adult tutor teaches anyone under 18 (safeguarding section B). Enforced by the endpoints.
-  second_person_id String?
-  created_at       DateTime @default(now())
-  updated_at       DateTime @updatedAt
+  second_person_id           String?
+  // Recorded once by the designated second person to confirm attendance (#130).
+  second_person_confirmed_at DateTime?
+  second_person_confirmed_by String?
+  // Set when an overdue unconfirmed adult-to-minor session is flagged for safeguarding review.
+  presence_flagged_at        DateTime?
+  created_at                 DateTime  @default(now())
+  updated_at                 DateTime  @updatedAt
 
   class      Class        @relation(fields: [class_id], references: [id], onDelete: Cascade)
   attendance Attendance[]
 
   @@index([class_id, starts_at])
+  @@index([second_person_id, starts_at])
+  @@index([second_person_confirmed_at, ends_at])
   @@map("class_sessions")
 }
 

@@ -3,6 +3,7 @@ import {
   archiveClass,
   classAttendanceMatrix,
   classProgress,
+  confirmSecondPersonPresence,
   createClass,
   createSession,
   deleteSession,
@@ -43,6 +44,7 @@ router.post('/classes/:id/sessions', ...manage, validate(createSessionSchema), c
 router.patch('/classes/:id/sessions/:sessionId', ...manage, validate(updateSessionSchema), updateSession);
 router.delete('/classes/:id/sessions/:sessionId', ...manage, deleteSession);
 router.put('/sessions/:id/attendance', ...manage, validate(attendanceSchema), markAttendance);
+router.post('/sessions/:id/second-person-confirm', ...read, confirmSecondPersonPresence);
 router.get('/classes/:id/attendance', ...read, classAttendanceMatrix);
 router.get('/classes/:id/progress', ...read, classProgress);
 

@@ -29,7 +29,11 @@ type SessionData = {
 };
 type AttendanceInput = { user_id: string; status: AttendanceStatus }[];
 
-const actorFor = async (userId: string | undefined): Promise<Actor> => {
+// Decision for owner (@Anasabubakar): grace period after session end before an unconfirmed
+// adult-to-minor session is flagged as unconfirmed in the safeguarding review list.
+export const PRESENCE_CONFIRMATION_GRACE_MS = 15 * 60 * 1000;
+
+const actorFor = async (userId: string | undefined, requireActiveForAllRoles = false): Promise<Actor> => {
   const actor = userId
     ? await prisma.user.findUnique({
         where: { id: userId },
@@ -40,10 +44,17 @@ const actorFor = async (userId: string | undefined): Promise<Actor> => {
   if (actor.suspended_until && actor.suspended_until > new Date()) {
     throw new HttpError(403, 'ACCOUNT_SUSPENDED', 'A suspended account cannot manage classes');
   }
-  if (actor.role === 'tutor' && (actor.membership_status !== 'active' || !actor.email_verified)) {
-    throw new HttpError(403, 'MEMBERSHIP_INACTIVE', 'An active, verified tutor account is required');
+  if ((requireActiveForAllRoles || actor.role === 'tutor') && (actor.membership_status !== 'active' || !actor.email_verified)) {
+    throw new HttpError(403, 'MEMBERSHIP_INACTIVE', 'An active, verified account is required');
   }
   return actor;
+};
+
+const assertSessionUuid = (sessionId: string): string => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Session ID must be a UUID');
+  }
+  return sessionId;
 };
 
 const screenClassContent = (actor: Actor, values: { title?: string; description?: string }) => {
@@ -235,6 +246,18 @@ const classForSessionAccess = async (actor: Actor, id: string, manage: boolean) 
   return row;
 };
 
+const isAdultToMinorSession = (
+  row: {
+    tutor: { birth_date: Date | null };
+    enrollments: { user: { birth_date: Date | null } }[];
+  },
+  sessionStart: Date
+): boolean => {
+  const adultTutor = !row.tutor.birth_date || !isUnder18(row.tutor.birth_date, sessionStart);
+  const hasMinor = row.enrollments.some(({ user }) => isUnder18(user.birth_date, sessionStart));
+  return adultTutor && hasMinor;
+};
+
 const validateSessionSafeguarding = async (
   tx: Prisma.TransactionClient,
   classId: string,
@@ -250,9 +273,7 @@ const validateSessionSafeguarding = async (
     },
   });
   if (!row) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
-  const adultTutor = !row.tutor.birth_date || !isUnder18(row.tutor.birth_date, sessionStart);
-  const hasMinor = row.enrollments.some(({ user }) => isUnder18(user.birth_date, sessionStart));
-  const required = adultTutor && hasMinor;
+  const required = isAdultToMinorSession(row, sessionStart);
   if (required && !secondPersonId) {
     throw new HttpError(400, 'SECOND_PERSON_REQUIRED', 'An eligible second person must be designated for this session');
   }
@@ -275,7 +296,6 @@ const validateSessionSafeguarding = async (
   ) {
     throw new HttpError(400, 'SECOND_PERSON_INVALID', 'The second person must be a different active, verified adult tutor cleared for safeguarding, moderator, or admin');
   }
-  // ClassSession stores designation only; it cannot confirm that the second person was physically present.
 };
 
 export const listSessions = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -329,12 +349,25 @@ export const updateSession = async (req: AuthRequest, res: Response): Promise<vo
     const latestClass = await tx.class.findUnique({ where: { id: classId }, select: { status: true } });
     if (!latestClass) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
     assertNotArchived(latestClass.status);
+    await tx.$queryRaw`SELECT id FROM class_sessions WHERE id = ${sessionId} AND class_id = ${classId} FOR UPDATE`;
     const current = await tx.classSession.findFirst({ where: { id: sessionId, class_id: classId } });
     if (!current) throw new HttpError(404, 'NOT_FOUND', 'Session not found');
     const startsAt = body.starts_at ? new Date(body.starts_at) : current.starts_at;
     const endsAt = body.ends_at ? new Date(body.ends_at) : current.ends_at;
     if (endsAt <= startsAt) throw new HttpError(400, 'VALIDATION_ERROR', 'The session must end after it starts');
     const secondPersonId = body.second_person_id === undefined ? current.second_person_id : body.second_person_id;
+    if (
+      current.second_person_confirmed_at &&
+      (secondPersonId !== current.second_person_id ||
+        startsAt.getTime() !== current.starts_at.getTime() ||
+        endsAt.getTime() !== current.ends_at.getTime())
+    ) {
+      throw new HttpError(
+        409,
+        'PRESENCE_ALREADY_CONFIRMED',
+        'A session with confirmed second-person presence cannot change its schedule or designated second person'
+      );
+    }
     await validateSessionSafeguarding(tx, classId, startsAt, secondPersonId);
     const saved = await tx.classSession.update({
       where: { id: sessionId },
@@ -362,14 +395,20 @@ export const deleteSession = async (req: AuthRequest, res: Response): Promise<vo
     const latestClass = await tx.class.findUnique({ where: { id: classId }, select: { status: true } });
     if (!latestClass) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
     assertNotArchived(latestClass.status);
-    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM class_sessions WHERE id = ${sessionId} AND class_id = ${classId} FOR UPDATE`;
+    const locked = await tx.$queryRaw<{ id: string; second_person_confirmed_at: Date | null }[]>`
+      SELECT id, second_person_confirmed_at FROM class_sessions WHERE id = ${sessionId} AND class_id = ${classId} FOR UPDATE
+    `;
     if (locked.length === 0) return 'missing' as const;
+    if (locked[0]!.second_person_confirmed_at) return 'has_presence_confirmation' as const;
     if (await tx.attendance.count({ where: { session_id: sessionId } })) return 'has_attendance' as const;
     await tx.classSession.delete({ where: { id: sessionId } });
     await audit(actor.id, 'class.session.delete', { type: 'class_session', id: sessionId }, undefined, tx);
     return 'deleted' as const;
   });
   if (result === 'missing') throw new HttpError(404, 'NOT_FOUND', 'Session not found');
+  if (result === 'has_presence_confirmation') {
+    throw new HttpError(409, 'PRESENCE_ALREADY_CONFIRMED', 'A session with confirmed second-person presence cannot be deleted');
+  }
   if (result === 'has_attendance') throw new HttpError(409, 'SESSION_HAS_ATTENDANCE', 'A session with attendance cannot be deleted');
   res.json({ id: sessionId, deleted: true });
 };
@@ -390,10 +429,7 @@ const attendanceCounts = (statuses: (AttendanceStatus | null)[]) => ({
 
 export const markAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
   const actor = await actorFor(req.userId);
-  const sessionId = String(req.params.id);
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)) {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'Session ID must be a UUID');
-  }
+  const sessionId = assertSessionUuid(String(req.params.id));
   const { attendance } = req.body as { attendance: AttendanceInput };
   const result = await prisma.$transaction(async (tx) => {
     const initial = await tx.classSession.findUnique({ where: { id: sessionId }, select: { id: true, class_id: true } });
@@ -543,4 +579,150 @@ export const classProgress = async (req: AuthRequest, res: Response): Promise<vo
   });
   await audit(actor.id, 'class.progress.view', { type: 'class', id: classRow.id });
   res.json({ class_id: classRow.id, sessions_count: sessions.length, items });
+};
+
+/**
+ * Records one-time presence confirmation by the designated second person on an adult-to-minor session.
+ * Decision for owner (@Anasabubakar): confirmation opens at `starts_at` with no closing cutoff so late
+ * confirmations are still captured with their exact timestamp (`late: true` in audit metadata).
+ */
+export const confirmSecondPersonPresence = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId, true);
+  const sessionId = assertSessionUuid(String(req.params.id));
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM class_sessions WHERE id = ${sessionId} FOR UPDATE`;
+    if (locked.length === 0) throw new HttpError(404, 'NOT_FOUND', 'Session not found');
+
+    const session = await tx.classSession.findUnique({
+      where: { id: sessionId },
+      include: {
+        class: {
+          select: {
+            id: true,
+            status: true,
+            tutor_id: true,
+            tutor: { select: { birth_date: true } },
+            enrollments: { where: { status: 'active' }, select: { user: { select: { birth_date: true } } } },
+          },
+        },
+      },
+    });
+    if (!session) throw new HttpError(404, 'NOT_FOUND', 'Session not found');
+    assertNotArchived(session.class.status);
+
+    if (!isAdultToMinorSession(session.class, session.starts_at)) {
+      throw new HttpError(409, 'PRESENCE_NOT_REQUIRED', 'Presence confirmation is only required for adult-tutor sessions with students under 18');
+    }
+    if (!session.second_person_id || session.second_person_id !== actor.id) {
+      throw new HttpError(403, 'NOT_DESIGNATED_SECOND_PERSON', 'Only the designated second person may confirm their presence');
+    }
+    if (session.second_person_confirmed_at !== null) {
+      throw new HttpError(409, 'ALREADY_CONFIRMED', 'Second-person presence has already been confirmed for this session');
+    }
+
+    const now = new Date();
+    if (now.getTime() < session.starts_at.getTime()) {
+      throw new HttpError(409, 'SESSION_NOT_STARTED', 'Presence cannot be confirmed before the session starts');
+    }
+
+    const { count } = await tx.classSession.updateMany({
+      where: { id: sessionId, second_person_id: actor.id, second_person_confirmed_at: null },
+      data: { second_person_confirmed_at: now, second_person_confirmed_by: actor.id },
+    });
+    if (count !== 1) {
+      throw new HttpError(409, 'ALREADY_CONFIRMED', 'Second-person presence has already been confirmed for this session');
+    }
+
+    await audit(
+      actor.id,
+      'class_session.presence_confirmed',
+      { type: 'class_session', id: sessionId },
+      {
+        class_id: session.class_id,
+        second_person_id: actor.id,
+        confirmed_at: now.toISOString(),
+        late: now.getTime() > session.ends_at.getTime() + PRESENCE_CONFIRMATION_GRACE_MS,
+      },
+      tx
+    );
+
+    return tx.classSession.findUniqueOrThrow({ where: { id: sessionId } });
+  });
+
+  res.json(updated);
+};
+
+/**
+ * Safeguarding review list of overdue adult-to-minor sessions missing second-person confirmation.
+ * Decisions for owner (@Anasabubakar):
+ * - Grace period is 15 minutes after `ends_at`.
+ * - Guarded by `reports.read` (moderators and admins) rather than admin-only `access.manage`.
+ * - Flags overdue sessions lazily when reviewed (no background scheduler or notifications) and does
+ *   not automatically block classes or payouts.
+ */
+export const listUnconfirmedPresenceSessions = async (req: AuthRequest, res: Response): Promise<void> => {
+  const actor = await actorFor(req.userId, true);
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - PRESENCE_CONFIRMATION_GRACE_MS);
+
+  const candidates = await prisma.classSession.findMany({
+    where: { second_person_confirmed_at: null, ends_at: { lte: cutoff } },
+    orderBy: { ends_at: 'asc' },
+    include: {
+      class: {
+        select: {
+          id: true,
+          title: true,
+          tutor_id: true,
+          tutor: { select: { birth_date: true } },
+          enrollments: { where: { status: 'active' }, select: { user: { select: { birth_date: true } } } },
+        },
+      },
+    },
+  });
+
+  const unconfirmed = candidates.filter((session) => isAdultToMinorSession(session.class, session.starts_at));
+  const toFlag = unconfirmed.filter((session) => session.presence_flagged_at === null);
+
+  if (toFlag.length > 0) {
+    await prisma.$transaction(async (tx) => {
+      for (const session of toFlag) {
+        const { count } = await tx.classSession.updateMany({
+          where: { id: session.id, presence_flagged_at: null, second_person_confirmed_at: null },
+          data: { presence_flagged_at: now },
+        });
+        if (count === 1) {
+          session.presence_flagged_at = now;
+          await audit(
+            actor.id,
+            'class_session.presence_missing_flagged',
+            { type: 'class_session', id: session.id },
+            {
+              class_id: session.class_id,
+              second_person_id: session.second_person_id,
+              ends_at: session.ends_at.toISOString(),
+              flagged_at: now.toISOString(),
+            },
+            tx
+          );
+        }
+      }
+    });
+  }
+
+  res.json({
+    grace_period_minutes: PRESENCE_CONFIRMATION_GRACE_MS / 60_000,
+    items: unconfirmed.map((session) => ({
+      session_id: session.id,
+      class_id: session.class_id,
+      class_title: session.class.title,
+      tutor_id: session.class.tutor_id,
+      second_person_id: session.second_person_id,
+      starts_at: session.starts_at.toISOString(),
+      ends_at: session.ends_at.toISOString(),
+      presence_flagged_at: session.presence_flagged_at?.toISOString() ?? null,
+      status: 'unconfirmed' as const,
+    })),
+  });
 };
