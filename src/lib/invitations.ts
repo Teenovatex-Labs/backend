@@ -1,8 +1,9 @@
-import type { Prisma } from '@prisma/client';
+import type { Prisma, Role } from '@prisma/client';
 import type { Invitation } from '@prisma/client';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
 import { needsGuardian } from './guardian.js';
+import { handleGatedInviteAcceptance, requiresTwoAdminApproval } from './roleApproval.js';
 import { hashToken } from './tokens.js';
 
 export const ONBOARDING_DAYS = 7;
@@ -25,26 +26,41 @@ export const isAccessInvitation = (
 
 export const recordAccessAcceptance = async (
   tx: Prisma.TransactionClient,
-  invite: Pick<Invitation, 'id' | 'source' | 'role'>,
-  userId: string
-): Promise<void> => {
-  if (!isAccessInvitation(invite)) return;
-  if (invite.role === 'partner') {
-    await tx.partnerProfile.upsert({
-      where: { user_id: userId },
-      create: { user_id: userId },
-      update: { approved_by: null, approved_at: null },
+  invite: Pick<Invitation, 'id' | 'source' | 'role' | 'created_by'>,
+  user: { id: string; role: Role; email_verified: boolean; membership_status: string }
+): Promise<{ applied: boolean; approvalId?: string }> => {
+  if (!isAccessInvitation(invite)) return { applied: false };
+
+  if (requiresTwoAdminApproval(invite.role)) {
+    const outcome = await handleGatedInviteAcceptance(tx, invite, user);
+    await tx.auditLog.create({
+      data: {
+        actor_id: user.id,
+        action: 'access.accept',
+        target_type: 'user',
+        target_id: user.id,
+        meta: {
+          invitation_id: invite.id,
+          role: invite.role,
+          approval_id: outcome.approvalId,
+          pending_approval: !outcome.applied,
+        },
+      },
     });
+    return outcome;
   }
+
+  await tx.user.update({ where: { id: user.id }, data: { role: invite.role } });
   await tx.auditLog.create({
     data: {
-      actor_id: userId,
+      actor_id: user.id,
       action: 'access.accept',
       target_type: 'user',
-      target_id: userId,
+      target_id: user.id,
       meta: { invitation_id: invite.id, role: invite.role },
     },
   });
+  return { applied: true };
 };
 
 /**

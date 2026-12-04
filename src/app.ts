@@ -35,6 +35,9 @@ import settingsAdminRouter from './routes/settings-admin.js';
 import settingsRouter from './routes/settings.js';
 import pushRouter from './routes/push.js';
 import contactRouter from './routes/contact.js';
+import tutorRouter from './routes/tutor.js';
+import classesRouter from './routes/classes.js';
+import assignmentsRouter from './routes/assignments.js';
 import admissionsRouter from './routes/admissions.js';
 import { adminOnboardingRouter, onboardingRouter } from './routes/onboarding.js';
 import { adminBadgeAwardsRouter, adminBadgesRouter, badgesRouter } from './routes/badges.js';
@@ -46,6 +49,7 @@ import { adminMembershipRouter, membershipRouter } from './routes/membership.js'
 import adminCohortsRouter from './routes/adminCohorts.js';
 import adminHistoryRouter from './routes/adminHistory.js';
 import adminApplicationsRouter from './routes/adminApplications.js';
+import moderationRouter from './routes/moderation.js';
 
 const app = express();
 
@@ -100,6 +104,7 @@ app.use(`${v1}/badges`, badgesRouter);
 app.use(`${v1}/admin/onboarding`, adminOnboardingRouter);
 app.use(`${v1}/onboarding`, onboardingRouter);
 app.use(`${v1}/admin/applications`, adminApplicationsRouter);
+app.use(`${v1}/admin/moderation`, moderationRouter);
 app.use(`${v1}/admin`, adminRouter);
 app.use(`${v1}/applications`, admissionsRouter);
 app.use(`${v1}/community`, communityRouter);
@@ -116,6 +121,9 @@ app.use(`${v1}/settings`, settingsRouter);
 app.use(`${v1}/admin/settings`, settingsAdminRouter);
 app.use(`${v1}/push`, pushRouter);
 app.use(`${v1}/contact`, contactRouter);
+app.use(`${v1}/tutor`, tutorRouter);
+app.use(v1, classesRouter);
+app.use(v1, assignmentsRouter);
 
 app.get('/', (_req, res) => res.json({ status: 'TX API v1 running' }));
 

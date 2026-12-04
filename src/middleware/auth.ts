@@ -67,7 +67,7 @@ export const requirePermission =
         where: { user_id: req.userId },
         select: { approved_by: true, approved_at: true },
       });
-      if (profile && (!profile.approved_by || !profile.approved_at)) {
+      if (!profile || !profile.approved_by || !profile.approved_at) {
         res.status(403).json({ error: 'An approved partner profile is required to access this resource', code: 'PARTNER_PROFILE_REQUIRED' });
         return;
       }

@@ -51,44 +51,6 @@ export const updatePartnerProfile = async (req: AuthRequest, res: Response): Pro
   res.json({ profile: updated });
 };
 
-export const approvePartnerProfile = async (req: AuthRequest, res: Response): Promise<void> => {
-  const { userId } = req.params;
-  if (typeof userId !== 'string') throw new HttpError(400, 'VALIDATION_ERROR', 'A single partner user ID is required');
-
-  const [user, profile, invitation] = await Promise.all([
-    prisma.user.findUnique({ where: { id: userId }, select: { role: true } }),
-    prisma.partnerProfile.findUnique({ where: { user_id: userId }, select: { approved_by: true, approved_at: true } }),
-    prisma.invitation.findFirst({
-      where: { used_by: userId, source: 'admin', role: 'partner', revoked_at: null },
-      orderBy: { created_at: 'desc' },
-      select: { id: true, created_by: true },
-    }),
-  ]);
-  if (!user || user.role !== 'partner' || !profile) throw new HttpError(404, 'NOT_FOUND', 'Partner profile not found');
-  if (profile.approved_by || profile.approved_at) throw new HttpError(409, 'ALREADY_APPROVED', 'Partner profile is already approved');
-  if (!invitation?.created_by) throw new HttpError(409, 'INVITER_UNKNOWN', 'The inviting administrator is unavailable');
-  if (invitation.created_by === req.userId) {
-    throw new HttpError(403, 'SECOND_APPROVER_REQUIRED', 'A different administrator must approve this partner');
-  }
-
-  const approvedAt = new Date();
-  await prisma.$transaction(async (tx) => {
-    const changed = await tx.partnerProfile.updateMany({
-      where: { user_id: userId, approved_by: null, approved_at: null },
-      data: { approved_by: req.userId!, approved_at: approvedAt },
-    });
-    if (changed.count !== 1) throw new HttpError(409, 'ALREADY_APPROVED', 'Partner profile was approved concurrently');
-    await audit(
-      req.userId!,
-      'partner.profile.approve',
-      { type: 'partner_profile', id: userId },
-      { invitation_id: invitation.id, invited_by: invitation.created_by },
-      tx
-    );
-  });
-  res.json({ user_id: userId, approved_by: req.userId, approved_at: approvedAt });
-};
-
 export const listPartnerViews = async (req: AuthRequest, res: Response): Promise<void> => {
   const parsed = partnerViewsQuerySchema.safeParse(req.query);
   if (!parsed.success) throw new HttpError(400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid pagination options');

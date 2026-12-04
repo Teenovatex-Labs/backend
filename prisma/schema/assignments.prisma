@@ -1,0 +1,74 @@
+enum AssignmentStatus {
+  draft
+  published
+  closed
+}
+
+enum SubmissionStatus {
+  submitted
+  returned
+}
+
+model Assignment {
+  id           String           @id @default(uuid())
+  class_id     String
+  title        String
+  instructions String
+  due_at       DateTime?
+  max_points   Int
+  status       AssignmentStatus @default(draft)
+  created_at   DateTime         @default(now())
+  updated_at   DateTime         @updatedAt
+
+  class       Class                @relation(fields: [class_id], references: [id], onDelete: Cascade)
+  resources   AssignmentResource[]
+  submissions Submission[]
+
+  @@index([class_id, status, due_at])
+  @@map("assignments")
+}
+
+model Submission {
+  id            String           @id @default(uuid())
+  assignment_id String
+  user_id       String
+  text          String?
+  link          String?
+  submitted_at  DateTime         @default(now())
+  is_late       Boolean          @default(false)
+  status        SubmissionStatus @default(submitted)
+
+  assignment Assignment @relation(fields: [assignment_id], references: [id], onDelete: Cascade)
+  user       User       @relation("SubmissionUser", fields: [user_id], references: [id], onDelete: Cascade)
+  grade      Grade?
+
+  @@unique([assignment_id, user_id])
+  @@index([assignment_id, status, submitted_at])
+  @@map("submissions")
+}
+
+model Grade {
+  submission_id String   @id
+  points        Int
+  feedback      String
+  graded_by     String
+  graded_at     DateTime @default(now())
+
+  submission Submission @relation(fields: [submission_id], references: [id], onDelete: Cascade)
+  grader     User       @relation("GradeGrader", fields: [graded_by], references: [id], onDelete: Restrict)
+
+  @@index([graded_by, graded_at])
+  @@map("grades")
+}
+
+model AssignmentResource {
+  id            String @id @default(uuid())
+  assignment_id String
+  label         String
+  url           String
+
+  assignment Assignment @relation(fields: [assignment_id], references: [id], onDelete: Cascade)
+
+  @@index([assignment_id])
+  @@map("assignment_resources")
+}

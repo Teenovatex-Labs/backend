@@ -8,6 +8,9 @@ import { createProjectSchema } from '../schemas/project.js';
 import { dayToDb, localDay } from '../lib/day.js';
 import { assertClean } from '../lib/guard.js';
 import { checkBadgesQuietly } from '../lib/badges.js';
+import { audit } from '../lib/audit.js';
+import { ageOn, MIN_AGE } from '../lib/age.js';
+import { needsGuardian } from '../lib/guardian.js';
 
 type MulterAuthRequest = AuthRequest & { file?: Express.Multer.File };
 
@@ -185,22 +188,90 @@ export const updateProject = async (req: AuthRequest, res: Response): Promise<vo
     github_url?: string;
     tx_post_url?: string;
     tags?: string[];
+    showcase_opt_in?: boolean;
   };
 
   await assertClean(req.userId!, [body.name, body.short_description, body.description, ...(body.tags ?? [])]);
 
-  const updated = await prisma.project.update({
-    where: { id },
-    data: {
-      ...(body.name !== undefined && { name: body.name }),
-      ...(body.short_description !== undefined && { short_description: body.short_description }),
-      ...(body.description !== undefined && { description: body.description }),
-      ...(body.category !== undefined && { category: body.category }),
-      ...(body.demo_url !== undefined && { demo_url: body.demo_url }),
-      ...(body.github_url !== undefined && { github_url: body.github_url }),
-      ...(body.tx_post_url !== undefined && { tx_post_url: body.tx_post_url }),
-      ...(body.tags !== undefined && { tags: body.tags }),
-    },
+  if (body.showcase_opt_in === true) {
+    const user = await prisma.user.findUnique({
+      where: { id: req.userId },
+      select: { role: true, birth_date: true, membership_status: true, suspended_until: true },
+    });
+    if (!user || user.role !== 'member') {
+      res.status(403).json({ error: 'Only members can opt a project into the partner showcase', code: 'FORBIDDEN' });
+      return;
+    }
+    if (!user.birth_date) {
+      res.status(403).json({ error: 'Confirm your date of birth before opting in', code: 'AGE_REQUIRED' });
+      return;
+    }
+    if (ageOn(user.birth_date) < MIN_AGE) {
+      res.status(403).json({ error: 'Members under 13 cannot opt a project into the partner showcase', code: 'AGE_RESTRICTED' });
+      return;
+    }
+    if (user.membership_status !== 'active') {
+      res.status(403).json({ error: 'An active membership is required to opt in', code: 'MEMBERSHIP_INACTIVE' });
+      return;
+    }
+    if (user.suspended_until && user.suspended_until.getTime() > Date.now()) {
+      res.status(403).json({ error: 'An active account is required to opt in', code: 'ACCOUNT_SUSPENDED' });
+      return;
+    }
+    if (needsGuardian(user.birth_date)) {
+      const consent = await prisma.invitation.findFirst({
+        where: {
+          used_by: req.userId,
+          used_at: { not: null },
+          revoked_at: null,
+          role: 'member',
+          application: {
+            is: {
+              status: 'accepted',
+              consent: { is: { status: 'confirmed' } },
+              window: { is: { is_test: false } },
+            },
+          },
+        },
+        select: { id: true },
+      });
+      if (!consent) {
+        res.status(403).json({ error: 'Guardian confirmation is required before sharing this project', code: 'GUARDIAN_CONSENT_REQUIRED' });
+        return;
+      }
+    }
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const projectUpdate = await tx.project.update({
+      where: { id },
+      data: {
+        ...(body.name !== undefined && { name: body.name }),
+        ...(body.short_description !== undefined && { short_description: body.short_description }),
+        ...(body.description !== undefined && { description: body.description }),
+        ...(body.category !== undefined && { category: body.category }),
+        ...(body.demo_url !== undefined && { demo_url: body.demo_url }),
+        ...(body.github_url !== undefined && { github_url: body.github_url }),
+        ...(body.tx_post_url !== undefined && { tx_post_url: body.tx_post_url }),
+        ...(body.tags !== undefined && { tags: body.tags }),
+        ...(body.showcase_opt_in !== undefined && {
+          showcase_opt_in: body.showcase_opt_in,
+          showcase_opted_in_at: body.showcase_opt_in ? (project.showcase_opted_in_at ?? new Date()) : null,
+          showcase_opted_in_by: body.showcase_opt_in ? (project.showcase_opted_in_by ?? req.userId!) : null,
+        }),
+      },
+    });
+
+    if (body.showcase_opt_in !== undefined && body.showcase_opt_in !== project.showcase_opt_in) {
+      await audit(
+        req.userId!,
+        body.showcase_opt_in ? 'project.showcase.opt_in' : 'project.showcase.opt_out',
+        { type: 'project', id },
+        { showcase_opt_in: body.showcase_opt_in },
+        tx
+      );
+    }
+    return projectUpdate;
   });
 
   res.json(updated);

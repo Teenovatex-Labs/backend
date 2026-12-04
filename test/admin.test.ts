@@ -133,23 +133,22 @@ describe('members', () => {
     expect((await request(app).post(`/api/v1/admin/users/${admin.user.id}/role`).set(admin.auth).send({ role: 'member' })).status).toBe(400);
   });
 
-  it('lets admins set tutor and partner, which carry no staff access', async () => {
+  it('blocks tutor and partner promotion via setRole and lets admins revoke roles', async () => {
     const { mod, admin, bad } = await setup();
-    expect((await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(mod.auth).send({ role: 'tutor' })).status).toBe(403);
-    expect((await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(admin.auth).send({ role: 'tutor' })).status).toBe(200);
-    expect((await prisma.user.findUniqueOrThrow({ where: { id: bad.user.id } })).role).toBe('tutor');
-    const asTutor = await request(app).get('/api/v1/admin/reports').set(bad.auth);
-    expect(asTutor.status).toBe(403);
+    const blocked = await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(admin.auth).send({ role: 'tutor' });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.code).toBe('VETTING_REQUIRED');
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: bad.user.id } })).role).toBe('member');
 
-    expect((await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(admin.auth).send({ role: 'partner' })).status).toBe(409);
-    await prisma.partnerProfile.create({
-      data: { user_id: bad.user.id, approved_by: admin.user.id, approved_at: new Date() },
-    });
+    const blockedPartner = await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(admin.auth).send({ role: 'partner' });
+    expect(blockedPartner.status).toBe(409);
+    expect(blockedPartner.body.code).toBe('VETTING_REQUIRED');
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: bad.user.id } })).role).toBe('member');
     expect((await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(mod.auth).send({ role: 'partner' })).status).toBe(403);
-    expect((await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(admin.auth).send({ role: 'partner' })).status).toBe(200);
-    expect((await prisma.user.findUniqueOrThrow({ where: { id: bad.user.id } })).role).toBe('partner');
-    const asPartner = await request(app).get('/api/v1/admin/reports').set(bad.auth);
-    expect(asPartner.status).toBe(403);
+
+    const tutor = await makeUser({ role: 'tutor' });
+    expect((await request(app).post(`/api/v1/admin/users/${tutor.user.id}/role`).set(admin.auth).send({ role: 'member' })).status).toBe(200);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: tutor.user.id } })).role).toBe('member');
   });
 
   it('searches members and shows how many reports each has', async () => {
