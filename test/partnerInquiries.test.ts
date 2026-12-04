@@ -52,6 +52,8 @@ describe('partner inquiries', () => {
         status: 'new',
       }),
     ]);
+    expect((await request(app).get('/api/v1/admin/partner-inquiries').set(member.auth)).status).toBe(403);
+    expect((await request(app).get('/api/v1/admin/partner-inquiries').set(partner.auth)).status).toBe(403);
 
     const updated = await request(app)
       .patch(`/api/v1/admin/partner-inquiries/${row.id}`)
