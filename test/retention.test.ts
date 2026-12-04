@@ -3,6 +3,7 @@ import { prisma } from '../src/db.js';
 import { newInvitation } from '../src/lib/admissions.js';
 import { runRetention } from '../src/jobs/retention.js';
 import { resetDb } from './helpers.js';
+import { makeUser } from './factories.js';
 
 beforeEach(resetDb);
 afterAll(() => prisma.$disconnect());
@@ -26,6 +27,57 @@ const invite = (application_id: string, email: string, over: Record<string, unkn
 };
 
 describe('retention', () => {
+  it('hard-deletes public contact inquiries after 90 days but keeps newer and partner inquiries', async () => {
+    const now = new Date('2026-12-02T12:00:00.000Z');
+    const partner = await makeUser({ role: 'partner' });
+    const oldPublic = await prisma.partnerInquiry.create({
+      data: {
+        name: 'Teen Example',
+        email: 'teen@example.test',
+        source_topic: 'partner',
+        kind: 'other',
+        message: 'A private message from a public form.',
+        status: 'closed',
+        created_at: new Date(now.getTime() - 91 * 24 * 60 * 60 * 1000),
+      },
+    });
+    const recentPublic = await prisma.partnerInquiry.create({
+      data: {
+        name: 'Recent Example',
+        email: 'recent@example.test',
+        source_topic: 'sponsor',
+        kind: 'sponsorship',
+        message: 'A recent inquiry.',
+        created_at: new Date(now.getTime() - 89 * 24 * 60 * 60 * 1000),
+      },
+    });
+    const oldUnclassified = await prisma.partnerInquiry.create({
+      data: {
+        name: 'Unclassified Example',
+        email: 'unclassified@example.test',
+        kind: 'other',
+        message: 'A record without a public contact source.',
+        created_at: new Date(now.getTime() - 91 * 24 * 60 * 60 * 1000),
+      },
+    });
+    const oldPartner = await prisma.partnerInquiry.create({
+      data: {
+        partner_id: partner.user.id,
+        kind: 'grant',
+        message: 'A partner account inquiry.',
+        created_at: new Date(now.getTime() - 91 * 24 * 60 * 60 * 1000),
+      },
+    });
+
+    const res = await runRetention(now);
+
+    expect(res.public_inquiries).toBe(1);
+    expect(await prisma.partnerInquiry.findUnique({ where: { id: oldPublic.id } })).toBeNull();
+    expect(await prisma.partnerInquiry.findUnique({ where: { id: recentPublic.id } })).not.toBeNull();
+    expect(await prisma.partnerInquiry.findUnique({ where: { id: oldUnclassified.id } })).not.toBeNull();
+    expect(await prisma.partnerInquiry.findUnique({ where: { id: oldPartner.id } })).not.toBeNull();
+  });
+
   it('deletes declined applications only after their retention date', async () => {
     const later = await make('declined', 18, { retention_delete_at: new Date(Date.now() + 86400000) });
     const due = await make('declined', 18, { retention_delete_at: new Date(Date.now() - 1000) });

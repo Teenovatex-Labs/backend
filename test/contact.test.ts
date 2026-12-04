@@ -42,6 +42,32 @@ describe('contact inquiries', () => {
     });
   });
 
+  it.each(['partner', 'sponsor', 'donate'])('still emails and succeeds when saving a %s inquiry fails', async (topic) => {
+    const createSpy = vi.spyOn(prisma.partnerInquiry, 'create').mockRejectedValueOnce(new Error('database unavailable'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const response = await request(app).post('/api/v1/contact').send({
+      name: 'Sam Example',
+      email: 'sam@example.test',
+      topic,
+      message: 'We would like to get in touch.',
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ message: 'Message sent' });
+    expect(sendContactMessage).toHaveBeenCalledWith({
+      name: 'Sam Example',
+      email: 'sam@example.test',
+      topic,
+      message: 'We would like to get in touch.',
+    });
+    expect(createSpy).toHaveBeenCalledOnce();
+    expect(errorSpy).toHaveBeenCalledWith('Partner inquiry save failed');
+
+    createSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
+
   it('does not create inquiries for unrelated topics or honeypot submissions', async () => {
     await request(app).post('/api/v1/contact').send({
       name: 'Sam Example',
