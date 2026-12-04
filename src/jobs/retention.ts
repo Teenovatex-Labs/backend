@@ -4,6 +4,8 @@ import { needsGuardian } from '../lib/guardian.js';
 import { deletePrivateImage } from '../middleware/upload.js';
 import { removePdf } from '../lib/pdfStore.js';
 
+const PUBLIC_CONTACT_INQUIRY_RETENTION_DAYS = 90;
+
 // Applicant data is kept only as long as it is needed. Two things end it early or on schedule:
 //  - a declined application, 6 months after the decision (a reapplication resets the clock);
 //  - an accepted under-age applicant whose guardian never confirmed (or withdrew) and whose invitation is no longer usable.
@@ -37,9 +39,17 @@ export const purgeTestWindow = async (windowId: string, reason = 'test window pu
 /** Test windows are rehearsals, so they do not linger: two weeks after one closes it is purged. */
 export const TEST_WINDOW_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
 
-export async function runRetention(now: Date = new Date()): Promise<{ declined: number; consent: number; expired_consents: number; test_windows: number }> {
+export async function runRetention(now: Date = new Date()): Promise<{ declined: number; consent: number; expired_consents: number; test_windows: number; public_inquiries: number }> {
   // A pending confirmation that ran out of time is marked as such, so the record says what happened.
   const expired = await prisma.guardianConsent.updateMany({ where: { status: 'pending', expires_at: { lte: now } }, data: { status: 'expired' } });
+  const publicInquiries = await prisma.partnerInquiry.deleteMany({
+    where: {
+      partner_id: null,
+      email: { not: null },
+      source_topic: { not: null },
+      created_at: { lt: new Date(now.getTime() - PUBLIC_CONTACT_INQUIRY_RETENTION_DAYS * 24 * 60 * 60 * 1000) },
+    },
+  });
 
   let declined = 0;
   const due = await prisma.application.findMany({ where: { status: 'declined', retention_delete_at: { lte: now } }, select: { id: true, reference: true, window_id: true } });
@@ -67,7 +77,7 @@ export async function runRetention(now: Date = new Date()): Promise<{ declined: 
     await purgeTestWindow(w.id, 'test window expired');
     test_windows++;
   }
-  return { declined, consent, expired_consents: expired.count, test_windows };
+  return { declined, consent, expired_consents: expired.count, test_windows, public_inquiries: publicInquiries.count };
 }
 
 /** Starts the hourly scan. Returns a stop function. */
