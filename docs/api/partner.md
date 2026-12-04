@@ -75,3 +75,34 @@ Admin access uses `access.manage`.
 
 - Partner invite creation supplies no organization or kind, so a newly accepted profile defaults to `organization: "Unspecified"` and `kind: "other"` until an admin updates it. This is a safe placeholder, not a verified organization classification.
 - The second-admin rule is enforced by requiring an approver distinct from the invite creator. There is no structured record of the required identity/reference/code-of-conduct checks in this scope; those checks still need the documented safeguarding process and owner review before merge.
+
+## Partner inquiries and giving intent
+
+### `POST /api/v1/partner/inquiries`
+
+- Access: authenticated partner with `partner.read` and an approved profile.
+- Body:
+  ```json
+  {
+    "kind": "grant",
+    "message": "We would like to discuss supporting the next learning cohort.",
+    "intended_amount_usd": "about 5000"
+  }
+  ```
+- `kind` is one of `grant`, `sponsorship`, `investment` or `other`. `intended_amount_usd` is optional free text (a number is accepted and stored as text) for follow-up only; it is not a pledge, payment record or transaction.
+- Returns `201` with the inquiry ID, kind, initial `new` status and creation time.
+
+### Public contact form integration
+
+- The existing `POST /api/v1/contact` continues sending eligible messages to `CONTACT_TO`.
+- Topics `partner`, `sponsor` and `donate` also create an inquiry with the submitter's name, email, message and original `source_topic`. `sponsor` maps to `sponsorship`; `partner` and `donate` map to `other` because a general donation is not necessarily a grant.
+- Honeypot submissions do not create an inquiry or send email.
+- Public contact-form inquiries (with contact identity and a source topic, and no `partner_id`) are hard-deleted by the hourly retention scan 90 days after submission, regardless of status. Partner-account inquiries are not subject to this rule. The public contact-form privacy notice must explain this storage and retention; teenagers may use the form.
+
+### Admin inquiry management
+
+- `GET /api/v1/admin/partner-inquiries` lists inquiries newest first. Optional `status` filters by `new`, `contacted` or `closed`; `limit` defaults to 20 and is capped at 100; `cursor` is the previous page's `next_cursor`.
+- `PATCH /api/v1/admin/partner-inquiries/:id` accepts `{ "status": "contacted" }`. Setting `contacted` or `closed` records the current admin in `handled_by`; returning an inquiry to `new` clears it.
+- Admin reads and status updates are audited. Responses include the original `source_topic` for contact-form records and may include submitter contact details for follow-up.
+
+No card/payment details or transaction IDs are stored; `intended_amount_usd` is only free text and is never processed as a payment. HCB remains the donation/payment system of record.
