@@ -97,6 +97,7 @@ Admin access uses `access.manage`.
 - The existing `POST /api/v1/contact` continues sending eligible messages to `CONTACT_TO`.
 - Topics `partner`, `sponsor` and `donate` also create an inquiry with the submitter's name, email, message and original `source_topic`. `sponsor` maps to `sponsorship`; `partner` and `donate` map to `other` because a general donation is not necessarily a grant.
 - Honeypot submissions do not create an inquiry or send email.
+- Public contact-form inquiries (with contact identity and a source topic, and no `partner_id`) are hard-deleted by the hourly retention scan 90 days after submission, regardless of status. Partner-account inquiries are not subject to this rule. The public contact-form privacy notice must explain this storage and retention; teenagers may use the form.
 
 ### Admin inquiry management
 

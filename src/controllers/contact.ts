@@ -26,9 +26,13 @@ export const submitContact = async (req: Request, res: Response): Promise<void> 
 
   const kind = inquiryKindForTopic(topic);
   if (kind) {
-    await prisma.partnerInquiry.create({
-      data: { email, name, source_topic: topic, kind, message },
-    });
+    try {
+      await prisma.partnerInquiry.create({
+        data: { email, name, source_topic: topic, kind, message },
+      });
+    } catch {
+      console.error('Partner inquiry save failed');
+    }
   }
 
   try {

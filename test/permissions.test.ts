@@ -18,14 +18,16 @@ const STAFF: Permission[] = [
 const ADMIN_ONLY: Permission[] = [
   'users.set_role', 'settings.manage', 'applications.review', 'applications.window', 'membership.manage',
   'points.manage', 'badges.manage', 'badges.award', 'challenges.manage', 'challenges.judge', 'pairing.manage',
+  'access.manage', 'partner.read',
 ];
+const PARTNER_ONLY: Permission[] = ['partner.read'];
 
 describe('can(role, permission)', () => {
   const roles: Role[] = ['member', 'mentor', 'moderator', 'admin', 'tutor', 'partner'];
   const all = [...STAFF, ...ADMIN_ONLY];
 
   it.each(roles)('gives %s exactly the expected permissions', (role) => {
-    const expected = role === 'admin' ? all : role === 'moderator' ? STAFF : [];
+    const expected = role === 'admin' ? all : role === 'moderator' ? STAFF : role === 'partner' ? PARTNER_ONLY : [];
     for (const p of all) expect(can(role, p), `${role} / ${p}`).toBe(expected.includes(p));
     expect([...permissionsFor(role)].sort()).toEqual([...expected].sort());
   });

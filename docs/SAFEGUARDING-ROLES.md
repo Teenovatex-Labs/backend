@@ -46,6 +46,8 @@ Checks required for every tutor and partner contact, whatever their age or count
 ## D. Retention and deletion
 - Account deletion deletes the member's content, except files kept as escalated evidence (see `SAFEGUARDING.md`).
 - Reports and audit entries are kept for 2 years (setting), then reduced to an event record without free text.
+- Public contact-form submissions stored in `partner_inquiries` include contact identity and a source topic, with no partner account; they may include the submitter's name, email and free-text message. Only admins with the `access.manage` permission can view these records for follow-up. Teenagers may use this public form. These records are hard-deleted 90 days after submission, regardless of inquiry status, by the scheduled retention scan. Partner-account inquiries are not covered by this public-form rule.
+- The public contact-form privacy notice must be updated to explain that these details are stored for follow-up and deleted within 90 days; it should make clear that teenagers may submit the form.
 - **COUNSEL CONFIRMATION NEEDED:** counsel to confirm the retention periods for reports, audit entries, and escalated evidence.
 
 ## E. Incidents
