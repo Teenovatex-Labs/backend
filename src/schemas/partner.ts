@@ -1,5 +1,20 @@
 import { z } from 'zod';
 
+export const updatePartnerProfileSchema = z
+  .object({
+    organization: z.string().trim().min(1).max(160).optional(),
+    kind: z.enum(['investor', 'grant_maker', 'sponsor', 'other']).optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, 'At least one profile field must be provided');
+
+export const partnerViewsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    cursor: z.string().uuid().optional(),
+  })
+  .strict();
+
 const metricsSchema = z
   .object({
     members_joined: z.number().int().nonnegative(),

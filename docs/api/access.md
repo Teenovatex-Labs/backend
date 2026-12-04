@@ -1,15 +1,15 @@
 # Access API
 
-Owner issues: #17, #129   Status: built (tutor two-admin vetting complete; partner wiring pending #125)
+Owner issues: #17, #129   Status: built (tutor and partner two-admin vetting complete)
 
 ## Access
 Admin only (`access.manage`). Invitations are sent to the invited email address and expire after 14 days.
 
-For `tutor` access, accepting an invitation with a verified email (or requesting an upgrade for an existing verified member) creates a pending role approval request rather than granting the `tutor` role immediately. Two **different** admins must approve the request after required safeguarding vetting checks are recorded:
+For `tutor` and `partner` access, accepting an invitation with a verified email (or requesting an upgrade for an existing verified member) creates a pending role approval request rather than granting the role immediately. Two **different** admins must approve the request after required safeguarding vetting checks are recorded:
 1. Photo ID check metadata (`type`, `checked_at`, `checked_by`) — **no copy or image of the ID is stored**.
 2. At least two references, including at least one adult who knows the candidate.
 3. Code-of-conduct acceptance.
-4. Optional police clearance — permitted **only** for tutors aged 18 or over.
+4. Optional police clearance — permitted **only** for tutors aged 18 or over; it does not apply to partners.
 
 The second approving admin must not be the first approver or the admin who recorded or checked the vetting checks.
 
@@ -30,7 +30,7 @@ The second approving admin must not be the first approver or the admin who recor
 ### `POST /api/v1/admin/access/invites`
 - Access: admin (`access.manage`)
 - Body: `{ "email": "tutor@example.com", "role": "tutor" }` (`role` is `tutor` or `partner`)
-- 201: invitation metadata (`approval_id` is included for `tutor` invitations); the raw token is never returned by the API.
+- 201: invitation metadata (`approval_id` is included for both roles); the raw token is never returned by the API.
 - Errors: `VALIDATION_ERROR`, `ACCOUNT_EXISTS`, `INVITE_EXISTS`, `EMAIL_FAILED`
 - Audit: `access.invite`
 
@@ -38,7 +38,7 @@ The second approving admin must not be the first approver or the admin who recor
 - Access: admin (`access.manage`)
 - 200: `{ "id": "invite-id", "revoked_at": "2027-01-01T00:00:00.000Z" }`
 - Errors: `NOT_FOUND`, `INVITE_UNAVAILABLE`
-- Audit: `access.revoke` (and `role_approval.reject` if an open tutor approval request was attached)
+- Audit: `access.revoke` (and `role_approval.reject` if an open approval request was attached)
 
 ### `GET /api/v1/admin/access/approvals`
 - Access: admin (`access.manage`)
@@ -47,8 +47,8 @@ The second approving admin must not be the first approver or the admin who recor
 
 ### `POST /api/v1/admin/access/approvals`
 - Access: admin (`access.manage`)
-- Body: `{ "user_id": "uuid", "role": "tutor" }`
-- 201: created `RoleApprovalRequest` in `pending` state for an existing verified, active/non-removed member.
+- Body: `{ "user_id": "uuid", "role": "tutor" }` or `{ "user_id": "uuid", "role": "partner" }`
+- 201: created `RoleApprovalRequest` in `pending` state for an existing verified, active/non-removed member. Existing partner accounts with a missing or unapproved profile may request partner approval again.
 - Errors: `VALIDATION_ERROR`, `NOT_FOUND`, `EMAIL_NOT_VERIFIED`, `ACCOUNT_REMOVED`, `ALREADY_HAS_ROLE`, `APPROVAL_EXISTS`
 - Audit: `role_approval.request`
 
@@ -97,7 +97,7 @@ The second approving admin must not be the first approver or the admin who recor
 
 ### `POST /api/v1/admin/access/approvals/:id/approve`
 - Access: admin (`access.manage`)
-- Transitions `pending` -> `first_approved` (first admin) or `first_approved` -> `approved` (second, different admin). When transitioning to `approved` for a verified, non-removed user, the target role is applied immediately (`applied_at` is set). If the invitation has not yet been accepted, the role is applied upon verified email acceptance.
+- Transitions `pending` -> `first_approved` (first admin) or `first_approved` -> `approved` (second, different admin). The second admin must also differ from the admin who recorded or checked vetting. When transitioning to `approved` for a verified, non-removed user, the target role is applied immediately (`applied_at` is set); partner profiles are created or approved at this point. If an invitation has not yet been accepted, the role and partner profile are applied upon verified email acceptance.
 - 200: updated `RoleApprovalRequest`
 - Errors: `NOT_FOUND`, `SELF_APPROVAL_FORBIDDEN`, `VETTING_REQUIRED`, `VETTING_INCOMPLETE`, `SECOND_ADMIN_REQUIRED`, `ALREADY_APPROVED`, `BAD_STATE`
 - Audit: `role_approval.first_approve`, `role_approval.second_approve`, `role_approval.apply`
@@ -111,8 +111,8 @@ The second approving admin must not be the first approver or the admin who recor
 
 ## Invitation Acceptance
 Invitations are single-use, email-bound, and accepted through `/api/v1/auth/register` + `/api/v1/auth/verify-email` or verified Google sign-in (`/api/v1/auth/google`).
-- For `tutor` invitations, the user keeps the `member` role on acceptance until vetting checks and two-admin approval are complete (unless both approvals already completed prior to acceptance). Acceptance is audited as `access.accept`.
-- Direct single-admin assignment of `tutor` via `POST /api/v1/admin/users/:id/role` is blocked (`409 VETTING_REQUIRED`). Revoking a role back to `member` remains permitted and audited.
+- For `tutor` and `partner` invitations, the user keeps the `member` role on acceptance until vetting checks and two-admin approval are complete (unless both approvals already completed prior to acceptance). Acceptance is audited as `access.accept`.
+- Direct single-admin assignment of `tutor` or `partner` via `POST /api/v1/admin/users/:id/role` is blocked (`409 VETTING_REQUIRED`). Revoking a role back to `member` remains permitted and audited.
 
 ## New error codes
 | Code | Status | When |
@@ -126,7 +126,7 @@ Invitations are single-use, email-bound, and accepted through `/api/v1/auth/regi
 | `INVALID_CHECKER` | 422 | Specified `photo_id.checked_by` is not an admin user |
 | `AGE_UNKNOWN` | 422 | Birth date is unknown when checking 18+ eligibility for police clearance |
 | `POLICE_CLEARANCE_NOT_ELIGIBLE` | 422 | Police clearance recorded for an under-18 or non-tutor candidate |
-| `VETTING_REQUIRED` | 409 | Approval attempted before vetting checks are recorded, or direct `setRole` to `tutor` |
+| `VETTING_REQUIRED` | 409 | Approval attempted before vetting checks are recorded, or direct `setRole` to `tutor` or `partner` |
 | `VETTING_INCOMPLETE` | 409 | Stored vetting record fails completeness requirements |
 | `SECOND_ADMIN_REQUIRED` | 403 | Second approval attempted by the first approver or the vetting admin |
 | `ALREADY_APPROVED` | 409 | Approval attempted on an already-approved request |

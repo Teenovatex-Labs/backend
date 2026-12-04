@@ -5,7 +5,7 @@ import { audit } from './audit.js';
 import { HttpError } from './errors.js';
 
 /** Roles currently wired into the two-admin vetting and approval workflow. */
-const TWO_ADMIN_APPROVAL_ROLES: readonly RoleApprovalTarget[] = ['tutor'];
+const TWO_ADMIN_APPROVAL_ROLES: readonly RoleApprovalTarget[] = ['tutor', 'partner'];
 
 export const requiresTwoAdminApproval = (role: string): role is RoleApprovalTarget =>
   (TWO_ADMIN_APPROVAL_ROLES as readonly string[]).includes(role);
@@ -100,6 +100,19 @@ const validateStoredVetting = (approval: LoadedApproval): void => {
   if (vetting.police_clearance_checked) {
     validatePoliceClearanceEligibility(approval.target_role, approval.user);
   }
+};
+
+const approvePartnerProfile = async (
+  tx: Prisma.TransactionClient,
+  userId: string,
+  approvedBy: string,
+  approvedAt: Date
+): Promise<void> => {
+  await tx.partnerProfile.upsert({
+    where: { user_id: userId },
+    create: { user_id: userId, approved_by: approvedBy, approved_at: approvedAt },
+    update: { approved_by: approvedBy, approved_at: approvedAt },
+  });
 };
 
 export const formatRoleApproval = (approval: LoadedApproval) => ({
@@ -239,6 +252,12 @@ export const handleGatedInviteAcceptance = async (
   if (approval.status === 'approved' && user.email_verified && user.membership_status !== 'removed') {
     const now = new Date();
     await tx.user.update({ where: { id: user.id }, data: { role: targetRole } });
+    if (targetRole === 'partner') {
+      if (!approval.second_approved_by) {
+        throw new HttpError(409, 'BAD_STATE', 'Approved partner role request is missing its second approver');
+      }
+      await approvePartnerProfile(tx, user.id, approval.second_approved_by, now);
+    }
     await tx.roleApprovalRequest.update({ where: { id: approval.id }, data: { applied_at: now } });
     await audit(
       approval.second_approved_by,
@@ -279,10 +298,22 @@ export const createRoleApproval = async (actorId: string, userId: string, target
   if (!user) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   if (!user.email_verified) throw new HttpError(409, 'EMAIL_NOT_VERIFIED', 'The member must verify their email before requesting a role upgrade');
   if (user.membership_status === 'removed') throw new HttpError(409, 'ACCOUNT_REMOVED', 'Removed accounts cannot be granted a role');
-  if (user.role === targetRole) throw new HttpError(409, 'ALREADY_HAS_ROLE', `Member already has the ${targetRole} role`);
+  if (user.role === targetRole && targetRole !== 'partner') {
+    throw new HttpError(409, 'ALREADY_HAS_ROLE', `Member already has the ${targetRole} role`);
+  }
 
   try {
     const createdId = await prisma.$transaction(async (tx) => {
+      if (user.role === 'partner' && targetRole === 'partner') {
+        const profile = await tx.partnerProfile.findUnique({
+          where: { user_id: userId },
+          select: { approved_by: true, approved_at: true },
+        });
+        if (profile?.approved_by && profile.approved_at) {
+          throw new HttpError(409, 'ALREADY_HAS_ROLE', 'Member already has an approved partner profile');
+        }
+      }
+
       const open = await tx.roleApprovalRequest.findFirst({
         where: { user_id: userId, target_role: targetRole, status: { in: ['pending', 'first_approved'] } },
         select: { id: true },
@@ -447,6 +478,9 @@ export const approveRoleRequest = async (actorId: string, approvalId: string) =>
         where: { id: approval.user.id },
         data: { role: approval.target_role },
       });
+      if (approval.target_role === 'partner') {
+        await approvePartnerProfile(tx, approval.user.id, actorId, now);
+      }
       await tx.roleApprovalRequest.update({
         where: { id: approvalId },
         data: { applied_at: now },

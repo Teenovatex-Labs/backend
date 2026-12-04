@@ -154,14 +154,16 @@ describe('admin access invitations', () => {
     expect(response.status).toBe(201);
   });
 
-  it('accepts a verified Google invitation and audits the assigned role', async () => {
+  it('keeps a Google-invited partner pending until two-admin approval', async () => {
     const { response, token } = await createInvitation('google@example.com', 'partner');
     expect(response.status).toBe(201);
     const accepted = await request(app).post('/api/v1/auth/google').send({ id_token: 'google-sub|google@example.com', invite_token: token });
     expect(accepted.status).toBe(200);
     const user = await prisma.user.findUniqueOrThrow({ where: { email: 'google@example.com' } });
-    expect(user.role).toBe('partner');
+    expect(user.role).toBe('member');
     expect(user.email_verified).toBe(true);
+    expect(await prisma.partnerProfile.findUnique({ where: { user_id: user.id } })).toBeNull();
+    expect(await prisma.roleApprovalRequest.findFirst({ where: { user_id: user.id, target_role: 'partner', status: 'pending' } })).not.toBeNull();
     expect(await prisma.auditLog.count({ where: { action: 'access.accept', target_id: user.id } })).toBe(1);
   });
 
