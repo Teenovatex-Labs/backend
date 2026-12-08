@@ -13,19 +13,30 @@ afterAll(() => prisma.$disconnect());
 // What moderators and admins could do on main before the permissions map existed.
 const STAFF: Permission[] = [
   'staff.access', 'moderation.read', 'reports.read', 'reports.resolve', 'users.read', 'users.suspend', 'audit.read',
-  'attachments.review', 'events.manage', 'announcements.manage', 'learn.manage', 'analytics.read',
+  'attachments.review', 'events.manage', 'announcements.manage', 'learn.manage', 'analytics.read', 'tutor.classes.read',
 ];
 const ADMIN_ONLY: Permission[] = [
   'users.set_role', 'settings.manage', 'applications.review', 'applications.window', 'membership.manage',
   'points.manage', 'badges.manage', 'badges.award', 'challenges.manage', 'challenges.judge', 'pairing.manage',
+  'access.manage', 'partner.read',
 ];
+const PARTNER_ONLY: Permission[] = ['partner.read'];
+const TUTOR_ONLY: Permission[] = ['tutor.classes.manage'];
 
 describe('can(role, permission)', () => {
   const roles: Role[] = ['member', 'mentor', 'moderator', 'admin', 'tutor', 'partner'];
-  const all = [...STAFF, ...ADMIN_ONLY];
+  const all = [...STAFF, ...ADMIN_ONLY, ...TUTOR_ONLY];
 
   it.each(roles)('gives %s exactly the expected permissions', (role) => {
-    const expected = role === 'admin' ? all : role === 'moderator' ? STAFF : [];
+    const expected = role === 'admin'
+      ? all
+      : role === 'moderator'
+        ? STAFF
+        : role === 'tutor'
+          ? [...TUTOR_ONLY, 'tutor.classes.read']
+          : role === 'partner'
+            ? PARTNER_ONLY
+            : [];
     for (const p of all) expect(can(role, p), `${role} / ${p}`).toBe(expected.includes(p));
     expect([...permissionsFor(role)].sort()).toEqual([...expected].sort());
   });

@@ -1,6 +1,7 @@
 import './config.js';
 import partnerRouter from './routes/partner.js';
 import partnerManagementRouter from './routes/partnerManagement.js';
+import partnerInquiriesRouter from './routes/partnerInquiries.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -76,6 +77,7 @@ app.use(globalLimiter);
 
 const v1 = '/api/v1';
 app.use(`${v1}`, partnerManagementRouter);
+app.use(`${v1}`, partnerInquiriesRouter);
 app.use(`${v1}/auth`, authRouter);
 app.use(`${v1}/partner`, partnerRouter);
 app.use(`${v1}/users`, usersRouter);

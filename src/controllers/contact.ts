@@ -1,5 +1,13 @@
 import type { Request, Response } from 'express';
+import type { PartnerInquiryKind } from '@prisma/client';
+import { prisma } from '../db.js';
 import { sendContactMessage } from '../lib/resend.js';
+
+const inquiryKindForTopic = (topic: string): PartnerInquiryKind | null => {
+  if (topic === 'sponsor') return 'sponsorship';
+  if (topic === 'partner' || topic === 'donate') return 'other';
+  return null;
+};
 
 export const submitContact = async (req: Request, res: Response): Promise<void> => {
   const { name, email, topic, message, website } = req.body as {
@@ -14,6 +22,17 @@ export const submitContact = async (req: Request, res: Response): Promise<void> 
   if (website) {
     res.json({ message: 'Message sent' });
     return;
+  }
+
+  const kind = inquiryKindForTopic(topic);
+  if (kind) {
+    try {
+      await prisma.partnerInquiry.create({
+        data: { email, name, source_topic: topic, kind, message },
+      });
+    } catch {
+      console.error('Partner inquiry save failed');
+    }
   }
 
   try {
