@@ -17,6 +17,7 @@ TeenovateX members are teenagers (13+). Every rule below is enforced on the serv
 ## A. Partners (adult outside organisations)
 - A partner sees **aggregate counts only**. Any number based on fewer than N members (N is a setting, default 10) is hidden / suppressed.
 - A partner sees showcase items only where the member explicitly opted in. Never member names, ages, locations, or chats.
+- Partner access requires an approved profile. Existing partner accounts are intentionally backfilled with unapproved profiles and remain locked out until they complete the two-admin approval flow.
 - Every partner view is logged with who, what and when. Sessions expire after 30 minutes of inactivity.
 - A partner can never message a member.
 
@@ -29,8 +30,8 @@ TeenovateX members are teenagers (13+). Every rule below is enforced on the serv
 
 ## C. Vetting and approval of tutors and partners
 1. The candidate is invited by an admin (single-use, expiring invitation tied to their email).
-2. An admin records the checks done (identity, references, and any background check the owner requires) in the audit log.
-3. A second admin approves (owner accepted two-admin approval, 2026-11-09; the owner names the second admin). The role is applied only when the invitation is accepted with the verified email.
+2. An admin records the photo-ID check metadata (not an ID copy/image), two references including at least one adult, and code-of-conduct acceptance in the role approval record. The audit log records non-sensitive check metadata only.
+3. A second, different admin approves after vetting is complete; this admin must differ from both the first approver and the admin who recorded or checked vetting. The role and, for partners, approved profile are applied only after approval and verified invitation acceptance (or immediately after approval for an existing verified account).
 4. An admin can suspend or revoke at any time. Every step is audited.
 
 Checks required for every tutor and partner contact, whatever their age or country (owner decision 2026-11-09):
@@ -40,6 +41,7 @@ Checks required for every tutor and partner contact, whatever their age or count
 - A probation period: a moderator or admin joins the tutor's first class.
 - A police clearance or equivalent is **optional** and only for tutors aged 18 or over, where one is obtainable in their country. It is never a reason to turn away someone who cannot get one.
 - The second approving admin is Shazily (named by the owner). The owner assigns the admin role to her account.
+- Direct single-admin role assignment to tutor or partner is blocked; use the two-admin `RoleApprovalRequest` workflow.
 
 **COUNSEL CONFIRMATION NEEDED:** counsel to review whether this vetting is legally sufficient for adult tutors of minors across all operating regions.
 

@@ -133,16 +133,18 @@ describe('members', () => {
     expect((await request(app).post(`/api/v1/admin/users/${admin.user.id}/role`).set(admin.auth).send({ role: 'member' })).status).toBe(400);
   });
 
-  it('blocks single-admin tutor promotion via setRole and lets admins set partner or revoke back to member', async () => {
+  it('blocks tutor and partner promotion via setRole and lets admins revoke roles', async () => {
     const { mod, admin, bad } = await setup();
     const blocked = await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(admin.auth).send({ role: 'tutor' });
     expect(blocked.status).toBe(409);
     expect(blocked.body.code).toBe('VETTING_REQUIRED');
     expect((await prisma.user.findUniqueOrThrow({ where: { id: bad.user.id } })).role).toBe('member');
 
+    const blockedPartner = await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(admin.auth).send({ role: 'partner' });
+    expect(blockedPartner.status).toBe(409);
+    expect(blockedPartner.body.code).toBe('VETTING_REQUIRED');
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: bad.user.id } })).role).toBe('member');
     expect((await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(mod.auth).send({ role: 'partner' })).status).toBe(403);
-    expect((await request(app).post(`/api/v1/admin/users/${bad.user.id}/role`).set(admin.auth).send({ role: 'partner' })).status).toBe(200);
-    expect((await prisma.user.findUniqueOrThrow({ where: { id: bad.user.id } })).role).toBe('partner');
 
     const tutor = await makeUser({ role: 'tutor' });
     expect((await request(app).post(`/api/v1/admin/users/${tutor.user.id}/role`).set(admin.auth).send({ role: 'member' })).status).toBe(200);

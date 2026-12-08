@@ -23,7 +23,7 @@ export const createAccessInviteSchema = z.object({
 export const createRoleApprovalSchema = z
   .object({
     user_id: z.string().uuid(),
-    role: z.enum(['tutor']),
+    role: z.enum(['tutor', 'partner']),
   })
   .strict();
 

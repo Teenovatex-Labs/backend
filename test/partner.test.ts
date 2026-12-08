@@ -15,6 +15,14 @@ beforeEach(async () => {
 });
 afterAll(() => prisma.$disconnect());
 
+const makeApprovedPartner = async () => {
+  const [partner, approver] = await Promise.all([makeUser({ role: 'partner' }), makeUser({ role: 'admin' })]);
+  await prisma.partnerProfile.create({
+    data: { user_id: partner.user.id, approved_by: approver.user.id, approved_at: new Date() },
+  });
+  return partner;
+};
+
 const assertNoPrivateFields = (value: unknown) => {
   const forbidden = new Set(['id', 'email', 'username', 'full_name', 'birth_date', 'age', 'city', 'location', 'description']);
   const visit = (item: unknown): void => {
@@ -34,7 +42,7 @@ const assertNoPrivateFields = (value: unknown) => {
 
 describe('partner impact', () => {
   it('allows partners and admins, denies unrelated roles, and audits each allowed view', async () => {
-    const partner = await makeUser({ role: 'partner' });
+    const partner = await makeApprovedPartner();
     const admin = await makeUser({ role: 'admin' });
     const member = await makeUser();
     const tutor = await makeUser({ role: 'tutor' });
@@ -54,8 +62,20 @@ describe('partner impact', () => {
     expect(await prisma.auditLog.count({ where: { action: 'partner.view' } })).toBe(5);
   });
 
+  it('fails closed when a partner profile is missing or unapproved', async () => {
+    const noProfile = await makeUser({ role: 'partner' });
+    const unapproved = await makeUser({ role: 'partner' });
+    await prisma.partnerProfile.create({ data: { user_id: unapproved.user.id } });
+
+    for (const user of [noProfile, unapproved]) {
+      const response = await request(app).get(endpoint).set(user.auth);
+      expect(response.status).toBe(403);
+      expect(response.body.code).toBe('PARTNER_PROFILE_REQUIRED');
+    }
+  });
+
   it('suppresses country cohorts below the threshold and aggregates monthly impact', async () => {
-    const partner = await makeUser({ role: 'partner' });
+    const partner = await makeApprovedPartner();
     await prisma.systemSetting.create({
       data: { key: 'partner_min_cohort_size', value: 10, updated_by: partner.user.id },
     });
@@ -203,7 +223,7 @@ describe('partner impact', () => {
 
 describe('partner showcase', () => {
   it('returns only opted-in visible projects through a privacy-safe projection', async () => {
-    const partner = await makeUser({ role: 'partner' });
+    const partner = await makeApprovedPartner();
     const publicOwner = await makeUser();
     const privateOwner = await makeUser();
     const ownerWithoutSettings = await makeUser();
@@ -253,7 +273,7 @@ describe('partner showcase', () => {
   it('lets only the owner opt in and makes opt-out immediately effective', async () => {
     const owner = await makeUser();
     const otherMember = await makeUser();
-    const partner = await makeUser({ role: 'partner' });
+    const partner = await makeApprovedPartner();
     const project = await makeProject(owner.user.id);
 
     expect((await request(app).patch(`/api/v1/projects/${project.id}`).set(otherMember.auth).send({ showcase_opt_in: true })).status).toBe(403);
