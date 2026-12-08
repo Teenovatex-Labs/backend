@@ -20,7 +20,16 @@ const freePort = () =>
 export default async function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tx-test-pg-'));
   const port = await freePort();
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: 'tx', password: 'tx', port, persistent: false, onLog: () => {}, onError: () => {} });
+  const pg = new EmbeddedPostgres({
+    databaseDir: dir,
+    user: 'tx',
+    password: 'tx',
+    port,
+    persistent: false,
+    initdbFlags: ['--encoding=UTF8'],
+    onLog: () => {},
+    onError: () => {},
+  });
   await pg.initialise();
   await pg.start();
   await pg.createDatabase('tx_test');
