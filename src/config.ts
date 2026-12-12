@@ -72,6 +72,8 @@ const buildSchema = (isProduction: boolean) => {
       PET_AI_ENABLED: z.string().default('true'),
       // Comma-separated emails that become admin automatically once they have verified the address.
       ADMIN_EMAILS: z.string().optional(),
+      // The one account that outranks every admin and that nobody else can change. Recognised once verified.
+      SUPER_ADMIN_EMAIL: z.string().email().default('anasabubakar7000@gmail.com'),
       // "true" closes open sign-up: a new account then needs an invitation. Off by default so
       // deploying the code does not lock anyone out before the first intake has run.
       REQUIRE_INVITATION: z.string().default('true'),
@@ -110,6 +112,7 @@ export const parseConfig = (env: NodeJS.ProcessEnv) => {
     resend: { apiKey: c.RESEND_API_KEY, from: c.RESEND_FROM },
     contactTo: c.CONTACT_TO,
     adminEmails: splitKeys(c.ADMIN_EMAILS).map((e) => e.toLowerCase()),
+    superAdminEmail: c.SUPER_ADMIN_EMAIL.toLowerCase(),
     requireInvitation: c.REQUIRE_INVITATION === 'true',
     guardianAgeBelow: c.GUARDIAN_AGE_BELOW,
     onboarding: { whatsappUrl: c.ONBOARDING_WHATSAPP_URL, hcbUrl: c.ONBOARDING_HCB_URL },

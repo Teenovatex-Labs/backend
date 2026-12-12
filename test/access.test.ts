@@ -406,12 +406,14 @@ describe('tutor two-admin approval and vetting checks', () => {
     expect(reapprove.body.code).toBe('ALREADY_APPROVED');
 
     // Self-vetting / self-approval on an existing verified admin user
-    const candidateAdmin = await makeUser({ role: 'admin', birth_date: new Date('1990-01-01T00:00:00.000Z') });
+    const candidateAdmin = await makeUser({ birth_date: new Date('1990-01-01T00:00:00.000Z') });
     const createdReq = await request(app)
       .post('/api/v1/admin/access/approvals')
       .set(admin1.auth)
       .send({ user_id: candidateAdmin.user.id, role: 'tutor' });
     expect(createdReq.status).toBe(201);
+    // Promoted after the request: asking to lower an admin is refused outright (test/rank.test.ts).
+    await prisma.user.update({ where: { id: candidateAdmin.user.id }, data: { role: 'admin' } });
     const selfVet = await request(app)
       .put(`/api/v1/admin/access/approvals/${createdReq.body.id}/vetting`)
       .set(candidateAdmin.auth)

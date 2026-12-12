@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import { createNotification } from '../lib/notify.js';
 import { ageOn, MIN_AGE } from '../lib/age.js';
 import { syncClassChatMember } from '../lib/classChat.js';
+import { assertNotOutranked } from '../lib/rank.js';
 
 type Actor = { id: string; role: Role; membership_status: string; email_verified: boolean; suspended_until: Date | null };
 type ClassRecord = { id: string; tutor_id: string; capacity: number; status: string; join_code: string | null };
@@ -161,6 +162,7 @@ const updateEnrollment = async (
   return prisma.$transaction(async (tx) => {
     await lockClass(tx, classId);
     const row = await classForStaff(classId, actor, tx);
+    await assertNotOutranked(actor.id, row.tutor_id);
     const enrollment = await tx.enrollment.findUnique({
       where: { class_id_user_id: { class_id: row.id, user_id: userId } },
       select: { id: true, user_id: true, status: true },

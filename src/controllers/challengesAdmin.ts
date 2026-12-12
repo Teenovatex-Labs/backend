@@ -7,6 +7,7 @@ import { createNotification } from '../lib/notify.js';
 import { PRIZE_RULES, rank, weightedTotal, type Criterion } from '../lib/challenges.js';
 import { awardRuleTx } from '../lib/pointRules.js';
 import type { AuthRequest } from '../middleware/auth.js';
+import { assertCanManage } from '../lib/rank.js';
 
 type ChallengeRow = Prisma.ChallengeGetPayload<object>;
 
@@ -78,6 +79,7 @@ export const advanceChallenge = async (req: AuthRequest, res: Response): Promise
 export const disqualifyEntry = async (req: AuthRequest, res: Response): Promise<void> => {
   const entry = await prisma.challengeEntry.findFirst({ where: { id: String(req.params.entryId), challenge_id: String(req.params.id) } });
   if (!entry) throw new HttpError(404, 'NOT_FOUND', 'Entry not found');
+  await assertCanManage(req.userId!, entry.user_id);
   const c = await getChallenge(entry.challenge_id);
   if (c.status === 'closed') throw new HttpError(409, 'CHALLENGE_LOCKED', 'Results are already published.');
   await prisma.challengeEntry.update({ where: { id: entry.id }, data: { status: 'disqualified', dq_reason: (req.body as { reason: string }).reason } });

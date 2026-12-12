@@ -3,6 +3,7 @@ import type { AuthRequest } from '../middleware/auth.js';
 import { prisma } from '../db.js';
 import { HttpError } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
+import { assertNotOutranked } from '../lib/rank.js';
 
 const DAYS_VISIBLE = 14;
 
@@ -35,6 +36,8 @@ export const create = async (req: AuthRequest, res: Response): Promise<void> => 
 
 export const remove = async (req: AuthRequest, res: Response): Promise<void> => {
   const { id } = req.params as { id: string };
+  const existing = await prisma.announcement.findUnique({ where: { id }, select: { created_by: true } });
+  if (existing) await assertNotOutranked(req.userId!, existing.created_by);
   const { count } = await prisma.announcement.deleteMany({ where: { id } });
   if (count === 0) throw new HttpError(404, 'NOT_FOUND', 'Announcement not found');
   await audit(req.userId!, 'announcement.delete', { type: 'announcement', id });
