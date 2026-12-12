@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { app } from '../src/app.js';
+import { config } from '../src/config.js';
 import { prisma } from '../src/db.js';
 import { awardPoints } from '../src/lib/points.js';
 import { currentSeason } from '../src/lib/seasons.js';
@@ -31,7 +32,7 @@ describe('points and seasons', () => {
   });
 
   it('starts a season: archives totals, resets points, opens the next, audits it', async () => {
-    const admin = await makeUser({ role: 'admin' });
+    const admin = await makeUser({ role: 'admin', email: config.superAdminEmail });
     const a = await makeUser();
     const b = await makeUser();
     await awardPoints(a.user.id, 'other', 12.5, 'x');
@@ -66,7 +67,7 @@ describe('points and seasons', () => {
   });
 
   it('lets any member read a finished season leaderboard, but not the running one', async () => {
-    const admin = await makeUser({ role: 'admin' });
+    const admin = await makeUser({ role: 'admin', email: config.superAdminEmail });
     const a = await makeUser();
     await awardPoints(a.user.id, 'other', 4, 'x');
     const first = await currentSeason();

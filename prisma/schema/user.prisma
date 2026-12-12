@@ -38,6 +38,8 @@ model User {
   streak_freezes   Int       @default(0)
   suspended_until  DateTime?
   suspended_reason String?
+  // Who set the current suspension, so nobody ranking lower can lift or shorten it.
+  suspended_by     String?
   created_at       DateTime  @default(now())
   updated_at       DateTime  @updatedAt
 

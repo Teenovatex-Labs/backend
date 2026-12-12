@@ -3,6 +3,7 @@ import { prisma } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { HttpError } from '../lib/errors.js';
 import { fromScaled } from '../lib/pointsMath.js';
+import { assertSuperAdmin } from '../lib/rank.js';
 import { currentSeason } from '../lib/seasons.js';
 import type { AuthRequest } from '../middleware/auth.js';
 
@@ -28,6 +29,8 @@ export const seasonTotals = async (req: AuthRequest, res: Response): Promise<voi
  */
 export const startSeason = async (req: AuthRequest, res: Response): Promise<void> => {
   const { name } = req.body as { name?: string };
+  // It resets everyone's points, including accounts above an ordinary admin.
+  await assertSuperAdmin(req.userId!);
   const result = await prisma.$transaction(async (tx) => {
     const ending = await currentSeason(tx);
     const holders = await tx.user.findMany({ where: { points: { not: 0 } }, select: { id: true, points: true } });
