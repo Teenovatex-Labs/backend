@@ -16,6 +16,11 @@ describe('server configuration', () => {
     expect(c.allowedOrigins).toEqual(['https://app.teenovatex.org', 'https://www.teenovatex.org']);
   });
 
+  it('turns the admissions AI features on unless the server says otherwise', () => {
+    expect(parseConfig(good)).toMatchObject({ admissionsAiEnabled: true, admissionsSummaryEnabled: true });
+    expect(parseConfig({ ...good, ADMISSIONS_SUMMARY_ENABLED: 'false' }).admissionsSummaryEnabled).toBe(false);
+  });
+
   it('refuses to start in production without JWT secrets', () => {
     expect(() => parseConfig({ ...base, FRONTEND_URL: 'https://x.org' })).toThrow(/JWT_SECRET/);
   });

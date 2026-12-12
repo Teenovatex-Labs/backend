@@ -67,7 +67,8 @@ const buildSchema = (isProduction: boolean) => {
       // Extra addresses a test admissions window may email (comma-separated). Admin and moderator addresses are always allowed, with or without a +tag.
       TEST_EMAIL_ALLOWLIST: z.string().optional(),
       ADMISSIONS_AI_ENABLED: z.string().default('true'),
-      ADMISSIONS_SUMMARY_ENABLED: z.string().default('false'),
+      // The reviewer's machine-written summary and evidence by criterion. "false" switches both off.
+      ADMISSIONS_SUMMARY_ENABLED: z.string().default('true'),
       ADMISSIONS_SUGGESTED_RATINGS: z.enum(['after_review', 'always', 'off']).default('after_review'),
       PET_AI_ENABLED: z.string().default('true'),
       // Comma-separated emails that become admin automatically once they have verified the address.
@@ -116,8 +117,7 @@ export const parseConfig = (env: NodeJS.ProcessEnv) => {
     safeguardingEmails: splitKeys(c.SAFEGUARDING_LEAD_EMAILS).map((e) => e.toLowerCase()),
     testEmailAllowlist: splitKeys(c.TEST_EMAIL_ALLOWLIST).map((e) => e.toLowerCase()),
     admissionsAiEnabled: c.ADMISSIONS_AI_ENABLED !== 'false',
-    // Reviewer summaries are off until someone turns them on deliberately.
-    admissionsSummaryEnabled: c.ADMISSIONS_SUMMARY_ENABLED === 'true',
+    admissionsSummaryEnabled: c.ADMISSIONS_SUMMARY_ENABLED !== 'false',
     // When a reviewer sees Alfred's suggested 1-5 ratings: only after saving their own, always, or never.
     suggestedRatings: c.ADMISSIONS_SUGGESTED_RATINGS,
     pet: {
