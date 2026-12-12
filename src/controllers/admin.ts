@@ -8,7 +8,7 @@ import { audit } from '../lib/audit.js';
 import { createNotification } from '../lib/notify.js';
 import { publish } from '../lib/realtime.js';
 import { requiresTwoAdminApproval } from '../lib/roleApproval.js';
-import { assertCanManage, assertCanModerate, assertNotOutranked, canManage, rankedSelect } from '../lib/rank.js';
+import { assertCanChangeSuspension, assertCanDismiss, assertCanManage, assertCanModerate, assertNotOutranked, canDismiss, canManage, rankedSelect } from '../lib/rank.js';
 import { deletePrivateImage, signedImageUrl } from '../middleware/upload.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -105,6 +105,14 @@ export const listReports = async (req: AuthRequest, res: Response): Promise<void
   const total = all.length;
   const rows = all.slice(skip, skip + take);
 
+  const me = await prisma.user.findUniqueOrThrow({ where: { id: req.userId }, select: rankedSelect });
+  const about = await prisma.user.findMany({ where: { id: { in: rows.map((r) => r.target_user_id).filter((x): x is string => !!x) } }, select: rankedSelect });
+  const aboutById = new Map(about.map((u) => [u.id, u]));
+  const allowed = (targetId: string | null) => {
+    const target = targetId ? aboutById.get(targetId) : undefined;
+    return target ? { can_act: target.id !== me.id && canManage(me, target), can_dismiss: canDismiss(me, target) } : { can_act: true, can_dismiss: true };
+  };
+
   const items = await Promise.all(
     rows.map(async (r) => ({
       id: r.id,
@@ -122,6 +130,7 @@ export const listReports = async (req: AuthRequest, res: Response): Promise<void
       reports_on_target: await prisma.report.count({ where: { target_type: r.target_type, target_id: r.target_id } }),
       reports_on_member: r.target_user_id ? await prisma.report.count({ where: { target_user_id: r.target_user_id } }) : 0,
       target_user_id: r.target_user_id,
+      ...allowed(r.target_user_id),
     }))
   );
   res.json({ items, total, page, pages: Math.ceil(total / PAGE) });
@@ -136,7 +145,11 @@ export const resolveReport = async (req: AuthRequest, res: Response): Promise<vo
   if (!report) throw new HttpError(404, 'NOT_FOUND', 'Report not found');
   if (report.status !== 'open') throw new HttpError(409, 'ALREADY_HANDLED', 'Someone already handled this report');
   if (action === 'suspend' && !days) throw new HttpError(400, 'VALIDATION_ERROR', 'Say how many days to suspend for');
-  if (action !== 'dismiss' && report.target_user_id) await assertCanActOn(me, report.target_user_id);
+  if (report.target_user_id) {
+    if (action === 'dismiss') await assertCanDismiss(me.id, report.target_user_id);
+    else await assertCanActOn(me, report.target_user_id);
+    if (action === 'suspend') await assertCanChangeSuspension(me.id, report.target_user_id);
+  }
 
   await prisma.$transaction(async (tx) => {
     if (action === 'remove') {
@@ -154,7 +167,7 @@ export const resolveReport = async (req: AuthRequest, res: Response): Promise<vo
     if (action === 'suspend' && report.target_user_id) {
       await tx.user.update({
         where: { id: report.target_user_id },
-        data: { suspended_until: new Date(Date.now() + days! * DAY), suspended_reason: note ?? report.reason },
+        data: { suspended_until: new Date(Date.now() + days! * DAY), suspended_reason: note ?? report.reason, suspended_by: me.id },
       });
     }
     await tx.report.updateMany({
@@ -217,9 +230,10 @@ export const suspendUser = async (req: AuthRequest, res: Response): Promise<void
   const { days, reason } = req.body as { days: number; reason: string };
   const me = await actor(req);
   await assertCanActOn(me, id);
+  await assertCanChangeSuspension(me.id, id);
   const until = new Date(Date.now() + days * DAY);
   await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id }, data: { suspended_until: until, suspended_reason: reason } });
+    await tx.user.update({ where: { id }, data: { suspended_until: until, suspended_reason: reason, suspended_by: me.id } });
     await audit(me.id, 'user.suspend', { type: 'user', id }, { days, reason }, tx);
   });
   await createNotification(id, 'moderation', `Your account is paused for ${days} day${days === 1 ? '' : 's'}. ${reason}`);
@@ -230,8 +244,9 @@ export const unsuspendUser = async (req: AuthRequest, res: Response): Promise<vo
   const { id } = req.params as { id: string };
   const me = await actor(req);
   await assertCanActOn(me, id);
+  await assertCanChangeSuspension(me.id, id);
   await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id }, data: { suspended_until: null, suspended_reason: null } });
+    await tx.user.update({ where: { id }, data: { suspended_until: null, suspended_reason: null, suspended_by: null } });
     await audit(me.id, 'user.unsuspend', { type: 'user', id }, undefined, tx);
   });
   res.json({ message: 'Unsuspended' });
@@ -322,12 +337,15 @@ export const reviewAttachment = async (req: AuthRequest, res: Response): Promise
     return;
   }
 
-  if (suspend_days) await assertCanActOn(me, a.uploader_id);
+  if (suspend_days) {
+    await assertCanActOn(me, a.uploader_id);
+    await assertCanChangeSuspension(me.id, a.uploader_id);
+  }
   await prisma.$transaction([
     prisma.messageAttachment.update({ where: { id }, data: { status: 'rejected', reviewed_by: me.id, reviewed_at: new Date(), escalated: !!escalate, note: note ?? null } }),
     prisma.message.update({ where: { id: a.message.id }, data: { hidden: true } }),
     ...(suspend_days
-      ? [prisma.user.update({ where: { id: a.uploader_id }, data: { suspended_until: new Date(Date.now() + suspend_days * DAY), suspended_reason: note ?? 'An image broke the community guidelines' } })]
+      ? [prisma.user.update({ where: { id: a.uploader_id }, data: { suspended_until: new Date(Date.now() + suspend_days * DAY), suspended_reason: note ?? 'An image broke the community guidelines', suspended_by: me.id } })]
       : []),
   ]);
   // Evidence of a serious matter stays (privately). Anything else is deleted for good.

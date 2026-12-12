@@ -39,6 +39,10 @@ const canModerate = (actor: Ranked, author: Ranked): boolean =>
   rankOf(actor) === SUPER_ADMIN_RANK ||
   (rankOf(author) <= rankOf(actor) && rankOf(author) < RANK.admin);
 
+/** A report closes for good when dismissed, so nobody dismisses one about themselves or someone above. */
+export const canDismiss = (actor: Ranked, about: Ranked): boolean =>
+  rankOf(actor) === SUPER_ADMIN_RANK || (actor.id !== about.id && canModerate(actor, about));
+
 const pair = async (actorId: string, targetId: string) => {
   const [actor, target] = await Promise.all([
     prisma.user.findUnique({ where: { id: actorId }, select: rankedSelect }),
@@ -74,4 +78,23 @@ export const assertNotOutranked = async (actorId: string, ownerId: string | null
   if (!actor) throw new HttpError(401, 'UNAUTHORIZED', 'Unauthorized');
   // A deleted account has no rank left to protect.
   if (owner && rankOf(owner) > rankOf(actor)) throw new HttpError(403, 'FORBIDDEN', 'This belongs to someone who ranks above you');
+};
+
+export const assertCanDismiss = async (actorId: string, aboutId: string): Promise<void> => {
+  const about = await prisma.user.findUnique({ where: { id: aboutId }, select: rankedSelect });
+  // Nobody is left to protect once the account is gone.
+  if (!about) return;
+  const actor = await prisma.user.findUniqueOrThrow({ where: { id: actorId }, select: rankedSelect });
+  if (!canDismiss(actor, about)) throw new HttpError(403, 'FORBIDDEN', 'You cannot dismiss a report about yourself or someone who ranks above you');
+};
+
+export const assertSuperAdmin = async (actorId: string): Promise<void> => {
+  const actor = await prisma.user.findUnique({ where: { id: actorId }, select: rankedSelect });
+  if (!actor || !isSuperAdmin(actor)) throw new HttpError(403, 'FORBIDDEN', 'Only the super admin can do this');
+};
+
+/** A running suspension can only be lifted or changed by someone ranking at least as high as who set it. */
+export const assertCanChangeSuspension = async (actorId: string, targetId: string): Promise<void> => {
+  const target = await prisma.user.findUnique({ where: { id: targetId }, select: { suspended_until: true, suspended_by: true } });
+  if (target?.suspended_until && target.suspended_until > new Date()) await assertNotOutranked(actorId, target.suspended_by);
 };

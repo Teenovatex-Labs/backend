@@ -10,6 +10,7 @@ import { fromScaled } from '../lib/pointsMath.js';
 import { BADGES, checkBadgesQuietly } from '../lib/badges.js';
 import { honorsFor } from './badges.js';
 import { permissionsFor } from '../lib/permissions.js';
+import { isSuperAdmin } from '../lib/rank.js';
 
 const publicSelect = {
   id: true,
@@ -32,6 +33,7 @@ export const getMe = async (req: AuthRequest, res: Response): Promise<void> => {
     select: {
       ...publicSelect,
       email: true,
+      email_verified: true,
       last_login_at: true,
       updated_at: true,
       settings: true,
@@ -64,6 +66,7 @@ export const getMe = async (req: AuthRequest, res: Response): Promise<void> => {
     has_password: !!password_hash,
     has_google: !!google_id,
     permissions: permissionsFor(user.role),
+    is_super_admin: isSuperAdmin(user),
     points: fromScaled(user.points),
     level: levelFor(fromScaled(user.points)),
     rank: await getRank(user.points),
