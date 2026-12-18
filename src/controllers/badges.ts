@@ -7,6 +7,7 @@ import { createNotification } from '../lib/notify.js';
 import { SvgRejected, sanitizeSvg } from '../lib/svgSanitize.js';
 import type { AuthRequest } from '../middleware/auth.js';
 import { uploadToCloudinary } from '../middleware/upload.js';
+import { assertCanManage } from '../lib/rank.js';
 
 const RASTER_MAX_BYTES = 1024 * 1024;
 const RASTER_MAX_PX = 1024;
@@ -103,6 +104,7 @@ export const awardBadge = async (req: AuthRequest, res: Response): Promise<void>
   if (!badge) throw new HttpError(404, 'NOT_FOUND', 'Badge not found');
   if (!badge.active) throw new HttpError(409, 'INACTIVE', 'This badge is switched off.');
   if (user_id === req.userId) throw new HttpError(403, 'SELF_AWARD', 'Nobody can award themselves a badge.');
+  await assertCanManage(req.userId!, user_id);
   if (!(await prisma.user.findUnique({ where: { id: user_id }, select: { id: true } }))) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   if (!badge.repeatable && (await prisma.badgeAward.findFirst({ where: { user_id, badge_id: id, revoked_at: null } }))) {
     throw new HttpError(409, 'ALREADY_AWARDED', 'This member already has this badge.');
@@ -118,6 +120,7 @@ export const revokeAward = async (req: AuthRequest, res: Response): Promise<void
   const { reason } = req.body as { reason: string };
   const award = await prisma.badgeAward.findUnique({ where: { id } });
   if (!award) throw new HttpError(404, 'NOT_FOUND', 'Award not found');
+  await assertCanManage(req.userId!, award.user_id);
   if (award.revoked_at) throw new HttpError(409, 'ALREADY_REVOKED', 'This award was already revoked.');
   await prisma.badgeAward.update({ where: { id }, data: { revoked_at: new Date(), revoked_by: req.userId, revoke_reason: reason, featured: false } });
   await audit(req.userId!, 'badge.revoke', { type: 'badge_award', id }, { reason });

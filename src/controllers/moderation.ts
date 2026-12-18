@@ -5,6 +5,7 @@ import { audit } from '../lib/audit.js';
 import { HttpError } from '../lib/errors.js';
 import type { AuthRequest } from '../middleware/auth.js';
 import { moderationQuerySchema, moderationTargetIdSchema, moderationTargetTypeSchema } from '../schemas/moderation.js';
+import { assertCanModerate } from '../lib/rank.js';
 
 type ContentType = 'post' | 'comment' | 'lab';
 
@@ -250,6 +251,15 @@ const changeVisibility =
     const type = parsedType.data;
     const id = parsedId.data;
     const action = hidden ? 'hide' : 'restore';
+
+    const authorId =
+      type === 'post'
+        ? (await prisma.post.findUnique({ where: { id }, select: { author_id: true } }))?.author_id
+        : type === 'comment'
+          ? (await prisma.comment.findUnique({ where: { id }, select: { author_id: true } }))?.author_id
+          : (await prisma.project.findUnique({ where: { id }, select: { user_id: true } }))?.user_id;
+    // Missing content falls through to the 404 below.
+    if (authorId) await assertCanModerate(req.userId!, authorId);
 
     await prisma.$transaction(async (tx) => {
       if (type === 'post') {

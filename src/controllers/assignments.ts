@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import { createNotification } from '../lib/notify.js';
 import { accountAgeDays, screenText } from '../lib/contentFilter.js';
 import { ageOn, MIN_AGE } from '../lib/age.js';
+import { assertNotOutranked } from '../lib/rank.js';
 
 type Actor = {
   id: string;
@@ -64,6 +65,7 @@ const classForTutor = async (
   if (!row) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
   if (actor.role === 'tutor' && row.tutor_id !== actor.id) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
   if (!['tutor', 'admin'].includes(actor.role)) throw new HttpError(403, 'FORBIDDEN', 'Tutor or admin access is required');
+  await assertNotOutranked(actor.id, row.tutor_id);
   if (row.status === 'archived') throw new HttpError(409, 'CLASS_ARCHIVED', 'Archived classes cannot be changed');
   return row;
 };

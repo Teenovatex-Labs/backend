@@ -4,6 +4,7 @@ import { audit } from '../lib/audit.js';
 import { HttpError } from '../lib/errors.js';
 import { CONFIRMABLE, INTRO_MIN, STEPS, stepLink, suggestBio, type StepKey } from '../lib/onboarding.js';
 import type { AuthRequest } from '../middleware/auth.js';
+import { assertCanManage } from '../lib/rank.js';
 
 const state = async (userId: string) => {
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { membership_status: true, onboarding_due_at: true, bio: true, intro: true, full_name: true } });
@@ -54,6 +55,7 @@ export const confirmStep = async (req: AuthRequest, res: Response): Promise<void
 export const extendOnboarding = async (req: AuthRequest, res: Response): Promise<void> => {
   const id = String(req.params.id);
   const { days, reason } = req.body as { days: number; reason: string };
+  await assertCanManage(req.userId!, id);
   const user = await prisma.user.findUnique({ where: { id }, select: { membership_status: true, onboarding_due_at: true } });
   if (!user) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   if (user.membership_status !== 'onboarding') throw new HttpError(409, 'NOT_ONBOARDING', 'This member is not in onboarding.');

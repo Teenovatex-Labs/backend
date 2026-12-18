@@ -3,6 +3,7 @@ import { prisma } from '../db.js';
 import { ageOn } from './age.js';
 import { audit } from './audit.js';
 import { HttpError } from './errors.js';
+import { keepsRank, rankedSelect } from './rank.js';
 
 /** Roles currently wired into the two-admin vetting and approval workflow. */
 const TWO_ADMIN_APPROVAL_ROLES: readonly RoleApprovalTarget[] = ['tutor', 'partner'];
@@ -249,7 +250,8 @@ export const handleGatedInviteAcceptance = async (
     });
   }
 
-  if (approval.status === 'approved' && user.email_verified && user.membership_status !== 'removed') {
+  const current = await tx.user.findUniqueOrThrow({ where: { id: user.id }, select: rankedSelect });
+  if (approval.status === 'approved' && user.email_verified && user.membership_status !== 'removed' && keepsRank(current, targetRole)) {
     const now = new Date();
     await tx.user.update({ where: { id: user.id }, data: { role: targetRole } });
     if (targetRole === 'partner') {
@@ -293,9 +295,10 @@ export const getRoleApproval = async (id: string) => {
 export const createRoleApproval = async (actorId: string, userId: string, targetRole: RoleApprovalTarget) => {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, email_verified: true, membership_status: true },
+    select: { ...rankedSelect, membership_status: true },
   });
   if (!user) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
+  if (!keepsRank(user, targetRole)) throw new HttpError(409, 'WOULD_DEMOTE', `Granting ${targetRole} would lower this account's rank`);
   if (!user.email_verified) throw new HttpError(409, 'EMAIL_NOT_VERIFIED', 'The member must verify their email before requesting a role upgrade');
   if (user.membership_status === 'removed') throw new HttpError(409, 'ACCOUNT_REMOVED', 'Removed accounts cannot be granted a role');
   if (user.role === targetRole && targetRole !== 'partner') {
@@ -428,6 +431,9 @@ export const approveRoleRequest = async (actorId: string, approvalId: string) =>
     }
 
     validateStoredVetting(approval);
+    if (approval.user && !keepsRank(approval.user, approval.target_role)) {
+      throw new HttpError(409, 'WOULD_DEMOTE', `Granting ${approval.target_role} would lower this account's rank`);
+    }
     const now = new Date();
 
     if (approval.status === 'pending') {

@@ -4,6 +4,7 @@ import { HttpError } from '../lib/errors.js';
 import type { AuthRequest } from '../middleware/auth.js';
 import { partnerViewsQuerySchema, updatePartnerProfileSchema } from '../schemas/partner.js';
 import { prisma } from '../db.js';
+import { assertCanManage } from '../lib/rank.js';
 
 export const getPartnerMe = async (req: AuthRequest, res: Response): Promise<void> => {
   const profile = await prisma.partnerProfile.findUnique({
@@ -42,6 +43,7 @@ export const updatePartnerProfile = async (req: AuthRequest, res: Response): Pro
 
   const profile = await prisma.partnerProfile.findUnique({ where: { user_id: userId }, select: { user_id: true } });
   if (!profile) throw new HttpError(404, 'NOT_FOUND', 'Partner profile not found');
+  await assertCanManage(req.userId!, userId);
 
   const updated = await prisma.$transaction(async (tx) => {
     const changed = await tx.partnerProfile.update({ where: { user_id: userId }, data: parsed.data });

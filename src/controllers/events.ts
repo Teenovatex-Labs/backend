@@ -2,6 +2,7 @@ import type { Response } from 'express';
 import type { AuthRequest } from '../middleware/auth.js';
 import { prisma } from '../db.js';
 import { createNotification } from '../lib/notify.js';
+import { assertNotOutranked } from '../lib/rank.js';
 
 const shape = (
   e: { id: string; title: string; description: string; starts_at: Date; ends_at: Date | null; location: string | null; cover_url: string | null; capacity: number | null; _count: { rsvps: number }; rsvps?: { user_id: string }[] }
@@ -102,8 +103,9 @@ export const createEvent = async (req: AuthRequest, res: Response): Promise<void
 export const updateEvent = async (req: AuthRequest, res: Response): Promise<void> => {
   const { id } = req.params as { id: string };
   const b = req.body as Partial<{ title: string; description: string; starts_at: string; ends_at: string; location: string; cover_url: string; capacity: number }>;
-  const exists = await prisma.event.findUnique({ where: { id }, select: { id: true } });
+  const exists = await prisma.event.findUnique({ where: { id }, select: { id: true, created_by: true } });
   if (!exists) { res.status(404).json({ error: 'Event not found', code: 'NOT_FOUND' }); return; }
+  await assertNotOutranked(req.userId!, exists.created_by);
   const event = await prisma.event.update({
     where: { id },
     data: {
@@ -121,6 +123,8 @@ export const updateEvent = async (req: AuthRequest, res: Response): Promise<void
 
 export const deleteEvent = async (req: AuthRequest, res: Response): Promise<void> => {
   const { id } = req.params as { id: string };
+  const existing = await prisma.event.findUnique({ where: { id }, select: { created_by: true } });
+  if (existing) await assertNotOutranked(req.userId!, existing.created_by);
   const { count } = await prisma.event.deleteMany({ where: { id } });
   if (count === 0) { res.status(404).json({ error: 'Event not found', code: 'NOT_FOUND' }); return; }
   res.json({ message: 'Event deleted' });

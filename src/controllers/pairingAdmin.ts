@@ -9,6 +9,7 @@ import { MAX_PAIRING_DAYS, OPEN_STATUSES, bandOf, checkPairing, scoreMatch, type
 import { activatePairing } from '../lib/pairingThread.js';
 import { blockedEitherWay } from './safety.js';
 import type { AuthRequest } from '../middleware/auth.js';
+import { assertCanManage } from '../lib/rank.js';
 
 const people = { select: { id: true, username: true } } as const;
 
@@ -65,6 +66,7 @@ export const createPairing = async (req: AuthRequest, res: Response): Promise<vo
   if (b.ends_on <= today || b.ends_on > shiftDay(today, MAX_PAIRING_DAYS)) {
     throw new HttpError(400, 'VALIDATION_ERROR', `A pairing must end in the future and within ${MAX_PAIRING_DAYS} days.`);
   }
+  for (const memberId of b.member_ids) await assertCanManage(req.userId!, memberId);
   const created = await prisma.$transaction(async (tx) => {
     const { crossBand } = await checkPairing(tx, { memberIds: b.member_ids, supervisorId: b.supervisor_id ?? null, rationale: b.rationale ?? null });
     const p = await tx.pairing.create({
@@ -110,6 +112,7 @@ export const approvePairing = async (req: AuthRequest, res: Response): Promise<v
   const existing = await load(String(req.params.id));
   if (existing.status !== 'proposed') throw new HttpError(409, 'BAD_STATE', 'Only a proposed pairing can be approved.');
   if (existing.created_by === req.userId) throw new HttpError(403, 'SECOND_ADMIN_REQUIRED', 'A different admin has to approve this pairing.');
+  for (const m of existing.members) await assertCanManage(req.userId!, m.user.id);
   if (existing.ends_on.toISOString().slice(0, 10) <= localDay('UTC')) throw new HttpError(409, 'EXPIRED', 'The end date has passed; create a new pairing.');
 
   await prisma.$transaction(async (tx) => {
@@ -128,6 +131,7 @@ export const approvePairing = async (req: AuthRequest, res: Response): Promise<v
 export const closePairing = async (req: AuthRequest, res: Response): Promise<void> => {
   const existing = await load(String(req.params.id));
   if (existing.status === 'closed' || existing.status === 'cancelled') throw new HttpError(409, 'BAD_STATE', 'This pairing is already finished.');
+  for (const m of existing.members) await assertCanManage(req.userId!, m.user.id);
   const reason = (req.body as { reason: string }).reason;
   const wasProposed = existing.status === 'proposed';
   await prisma.pairing.update({ where: { id: existing.id }, data: { status: wasProposed ? 'cancelled' : 'closed', closed_reason: reason } });
@@ -141,6 +145,7 @@ export const closePairing = async (req: AuthRequest, res: Response): Promise<voi
 export const setClearance = async (req: AuthRequest, res: Response): Promise<void> => {
   const id = String(req.params.id);
   const { cleared } = req.body as { cleared: boolean; note?: string };
+  await assertCanManage(req.userId!, id);
   const u = await prisma.user.findUnique({ where: { id }, select: { birth_date: true } });
   if (!u) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   if (!u.birth_date || ageOn(u.birth_date) < 18) throw new HttpError(422, 'NOT_AN_ADULT', 'Only adults can be safeguarding-cleared.');

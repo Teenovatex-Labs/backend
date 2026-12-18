@@ -9,6 +9,7 @@ import { accountAgeDays, screenText } from '../lib/contentFilter.js';
 import { ageOn } from '../lib/age.js';
 import { uniqueSlug, slugify } from '../lib/slug.js';
 import { ensureClassChat } from '../lib/classChat.js';
+import { assertNotOutranked } from '../lib/rank.js';
 
 type Actor = { id: string; role: Role; created_at: Date; membership_status: string; email_verified: boolean; suspended_until: Date | null };
 type ClassData = {
@@ -78,8 +79,9 @@ const assertCanRead = (actor: Actor, tutorId: string) => {
   if (actor.role === 'tutor' && actor.id !== tutorId) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
 };
 
-const assertCanManage = (actor: Actor, tutorId: string) => {
+const assertCanManage = async (actor: Actor, tutorId: string) => {
   if (actor.role === 'tutor' && actor.id !== tutorId) throw new HttpError(404, 'NOT_FOUND', 'Class not found');
+  await assertNotOutranked(actor.id, tutorId);
 };
 
 const assertNotArchived = (status: string) => {
@@ -163,7 +165,7 @@ export const updateClass = async (req: AuthRequest, res: Response): Promise<void
   const actor = await actorFor(req.userId);
   const id = String(req.params.id);
   const current = await classById(id);
-  assertCanManage(actor, current.tutor_id);
+  await assertCanManage(actor, current.tutor_id);
   const body = req.body as Partial<ClassData>;
   screenClassContent(actor, body);
   const row = await prisma.$transaction(async (tx) => {
@@ -207,7 +209,7 @@ export const archiveClass = async (req: AuthRequest, res: Response): Promise<voi
   const actor = await actorFor(req.userId);
   const id = String(req.params.id);
   const current = await classById(id);
-  assertCanManage(actor, current.tutor_id);
+  await assertCanManage(actor, current.tutor_id);
   const row = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM classes WHERE id = ${id} FOR UPDATE`;
     const latest = await tx.class.findUnique({ where: { id }, select: { status: true } });
@@ -224,7 +226,7 @@ export const regenerateJoinCode = async (req: AuthRequest, res: Response): Promi
   const actor = await actorFor(req.userId);
   const id = String(req.params.id);
   const current = await classById(id);
-  assertCanManage(actor, current.tutor_id);
+  await assertCanManage(actor, current.tutor_id);
   const code = joinCode();
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM classes WHERE id = ${id} FOR UPDATE`;
@@ -240,7 +242,7 @@ export const regenerateJoinCode = async (req: AuthRequest, res: Response): Promi
 
 const classForSessionAccess = async (actor: Actor, id: string, manage: boolean) => {
   const row = await classById(id);
-  if (manage) assertCanManage(actor, row.tutor_id);
+  if (manage) await assertCanManage(actor, row.tutor_id);
   else assertCanRead(actor, row.tutor_id);
   if (manage) assertNotArchived(row.status);
   return row;

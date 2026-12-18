@@ -8,6 +8,7 @@ import { audit } from '../lib/audit.js';
 import { createNotification } from '../lib/notify.js';
 import { publish } from '../lib/realtime.js';
 import { requiresTwoAdminApproval } from '../lib/roleApproval.js';
+import { assertCanManage, assertCanModerate, assertNotOutranked, canManage, rankedSelect } from '../lib/rank.js';
 import { deletePrivateImage, signedImageUrl } from '../middleware/upload.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -23,14 +24,10 @@ const actor = async (req: AuthRequest) => {
   return me;
 };
 
-/** Moderators act on members; only admins may act on other staff. */
-const assertCanActOn = async (me: { id: string; role: Role }, targetId: string) => {
+/** Staff may only act on accounts below their own rank (lib/rank.ts). */
+const assertCanActOn = async (me: { id: string }, targetId: string) => {
   if (me.id === targetId) throw new HttpError(400, 'INVALID', "You can't do that to yourself");
-  const target = await prisma.user.findUnique({ where: { id: targetId }, select: { role: true } });
-  if (!target) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
-  if (target.role !== 'member' && target.role !== 'mentor' && me.role !== 'admin') {
-    throw new HttpError(403, 'FORBIDDEN', 'Only an admin can act on staff accounts');
-  }
+  await assertCanManage(me.id, targetId);
 };
 
 export const stats = async (_req: AuthRequest, res: Response): Promise<void> => {
@@ -195,13 +192,24 @@ export const listUsers = async (req: AuthRequest, res: Response): Promise<void> 
       orderBy: { created_at: 'desc' },
       skip,
       take,
-      select: { id: true, username: true, full_name: true, email: true, role: true, points: true, created_at: true, suspended_until: true, suspended_reason: true },
+      select: { id: true, username: true, full_name: true, email: true, email_verified: true, role: true, points: true, created_at: true, suspended_until: true, suspended_reason: true },
     }),
     prisma.user.count({ where }),
   ]);
+  const me = await prisma.user.findUniqueOrThrow({ where: { id: req.userId }, select: rankedSelect });
   const counts = await prisma.report.groupBy({ by: ['target_user_id'], where: { target_user_id: { in: users.map((u) => u.id) } }, _count: { _all: true } });
   const byUser = new Map(counts.map((c) => [c.target_user_id, c._count._all]));
-  res.json({ items: users.map((u) => ({ ...u, points: fromScaled(u.points), reports_against: byUser.get(u.id) ?? 0 })), total, page, pages: Math.ceil(total / PAGE) });
+  res.json({
+    items: users.map(({ email_verified, ...u }) => ({
+      ...u,
+      points: fromScaled(u.points),
+      reports_against: byUser.get(u.id) ?? 0,
+      can_manage: u.id !== me.id && canManage(me, { ...u, email_verified }),
+    })),
+    total,
+    page,
+    pages: Math.ceil(total / PAGE),
+  });
 };
 
 export const suspendUser = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -235,6 +243,7 @@ export const setRole = async (req: AuthRequest, res: Response): Promise<void> =>
   const { role } = req.body as { role: Role };
   const me = await actor(req);
   if (me.id === id) throw new HttpError(400, 'INVALID', "You can't change your own role");
+  await assertCanManage(me.id, id);
   const target = await prisma.user.findUnique({ where: { id }, select: { role: true } });
   if (!target) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   if (target.role !== role && requiresTwoAdminApproval(role)) {
@@ -294,8 +303,13 @@ export const reviewAttachment = async (req: AuthRequest, res: Response): Promise
   const a = await prisma.messageAttachment.findUnique({ where: { id }, include: { message: { select: { id: true, conversation_id: true } } } });
   if (!a) throw new HttpError(404, 'NOT_FOUND', 'Image not found');
   if (a.uploader_id === me.id) throw new HttpError(403, 'FORBIDDEN', "You can't review your own image");
+  await assertCanModerate(me.id, a.uploader_id);
 
   if (action === 'approve') {
+    // Approving shows the image again, so it must not undo a decision made by someone above.
+    if (a.status === 'rejected') await assertNotOutranked(me.id, a.reviewed_by);
+    const removals = await prisma.report.findMany({ where: { target_type: 'message', target_id: a.message.id, status: 'actioned' }, select: { handled_by: true } });
+    for (const r of removals) await assertNotOutranked(me.id, r.handled_by);
     await prisma.$transaction([
       prisma.messageAttachment.update({ where: { id }, data: { status: 'approved', reviewed_by: me.id, reviewed_at: new Date(), note: note ?? null } }),
       prisma.message.update({ where: { id: a.message.id }, data: { hidden: false } }),

@@ -5,6 +5,7 @@ import { audit } from '../lib/audit.js';
 import { HttpError } from '../lib/errors.js';
 import { REVIEW_DAYS_DEFAULT, changeStatus, notifyStatus } from '../lib/membership.js';
 import { createNotification } from '../lib/notify.js';
+import { assertCanManage, canManage, rankedSelect } from '../lib/rank.js';
 import type { AuthRequest } from '../middleware/auth.js';
 
 const DAY = 86_400_000;
@@ -15,15 +16,23 @@ export const listMembers = async (req: AuthRequest, res: Response): Promise<void
   const status = String(req.query.status ?? '');
   const items = await prisma.user.findMany({
     where: ['onboarding', 'active', 'on_leave', 'inactive', 'alumni', 'removed'].includes(status) ? { membership_status: status as MembershipStatus } : {},
-    select: { id: true, username: true, membership_status: true, status_changed_at: true, last_login_at: true },
+    select: { ...rankedSelect, username: true, membership_status: true, status_changed_at: true, last_login_at: true },
     orderBy: { username: 'asc' }, take: 200,
   });
-  res.json({ items });
+  const me = await prisma.user.findUniqueOrThrow({ where: { id: req.userId }, select: rankedSelect });
+  // Email and role are only read to work out rank; they stay out of the list.
+  res.json({
+    items: items.map(({ role, email, email_verified, ...item }) => ({
+      ...item,
+      can_manage: item.id !== me.id && canManage(me, { id: item.id, role, email, email_verified }),
+    })),
+  });
 };
 
 export const setStatus = async (req: AuthRequest, res: Response): Promise<void> => {
   const id = String(req.params.id);
   const { status, reason } = req.body as { status: MembershipStatus; reason: string };
+  await assertCanManage(req.userId!, id);
   await prisma.$transaction(async (tx) => {
     const open = await tx.inactivityReview.findFirst({ where: { user_id: id, status: 'open' } });
     if (open) throw new HttpError(409, 'REVIEW_OPEN', 'This member has an open inactivity review. Decide it first.');
@@ -54,6 +63,7 @@ export const inactivity = async (req: AuthRequest, res: Response): Promise<void>
 export const startReview = async (req: AuthRequest, res: Response): Promise<void> => {
   const id = String(req.params.id);
   const { reason, days } = req.body as { reason: string; days?: number };
+  await assertCanManage(req.userId!, id);
   const u = await prisma.user.findUnique({ where: { id }, select: { membership_status: true } });
   if (!u) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   if (id === req.userId) throw new HttpError(403, 'SELF_CHANGE', 'You cannot review yourself.');
@@ -81,6 +91,7 @@ export const listReviews = async (_req: AuthRequest, res: Response): Promise<voi
 export const decideReview = async (req: AuthRequest, res: Response): Promise<void> => {
   const id = String(req.params.id);
   const { decision, reason } = req.body as { decision: 'active' | 'on_leave' | 'alumni' | 'removed'; reason: string };
+  await assertCanManage(req.userId!, id);
   if (decision === 'removed' && reason.length < 20) throw new HttpError(422, 'REASON_REQUIRED', 'Explain in at least 20 characters why this member is being removed.');
   await prisma.$transaction(async (tx) => {
     const review = await tx.inactivityReview.findFirst({ where: { user_id: id, status: 'open' } });
