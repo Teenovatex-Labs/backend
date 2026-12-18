@@ -8,6 +8,7 @@ import { createNotification } from '../lib/notify.js';
 import { checkBadgesQuietly } from '../lib/badges.js';
 import { notifyMentions } from '../lib/mentions.js';
 import { syncLabChatMember } from './messages.js';
+import { assertNotOutranked } from '../lib/rank.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const author = { select: { username: true, avatar_url: true } } as const;
@@ -85,6 +86,7 @@ export const deleteUpdate = async (req: AuthRequest, res: Response): Promise<voi
   const update = await prisma.labUpdate.findFirst({ where: { id: uid, lab_id: lab.id } });
   if (!update) throw new HttpError(404, 'NOT_FOUND', 'Update not found');
   if (update.author_id !== req.userId && (await roleIn(lab.id, req.userId)) !== 'owner') throw new HttpError(403, 'FORBIDDEN', 'Only the author or the lab owner can delete this');
+  await assertNotOutranked(req.userId!, update.author_id);
   await prisma.labUpdate.delete({ where: { id: uid } });
   res.json({ message: 'Update deleted' });
 };
@@ -313,7 +315,10 @@ export const removeMember = async (req: AuthRequest, res: Response): Promise<voi
   if (!target) throw new HttpError(404, 'NOT_FOUND', 'Member not found');
   if (target.id === lab.user_id) throw new HttpError(400, 'OWNER', "The owner can't leave their own lab. Delete it instead.");
   const isSelf = target.id === req.userId;
-  if (!isSelf) await requireOwner(lab, req.userId);
+  if (!isSelf) {
+    await requireOwner(lab, req.userId);
+    await assertNotOutranked(req.userId!, target.id);
+  }
   const { count } = await prisma.labMember.deleteMany({ where: { lab_id: lab.id, user_id: target.id } });
   if (count === 0) throw new HttpError(404, 'NOT_FOUND', 'They are not on this team');
   await syncLabChatMember(lab.id, target.id, false);

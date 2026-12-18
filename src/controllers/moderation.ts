@@ -5,7 +5,7 @@ import { audit } from '../lib/audit.js';
 import { HttpError } from '../lib/errors.js';
 import type { AuthRequest } from '../middleware/auth.js';
 import { moderationQuerySchema, moderationTargetIdSchema, moderationTargetTypeSchema } from '../schemas/moderation.js';
-import { assertCanModerate } from '../lib/rank.js';
+import { assertCanModerate, assertNotOutranked } from '../lib/rank.js';
 
 type ContentType = 'post' | 'comment' | 'lab';
 
@@ -241,6 +241,17 @@ export const moderationStats = async (req: AuthRequest, res: Response): Promise<
   res.json(result);
 };
 
+/** Restoring must not undo a removal made by someone above. Removals before the last restore no longer count. */
+const assertMayUndoRemoval = async (actorId: string, type: string, id: string): Promise<void> => {
+  const where = { target_type: type, target_id: id };
+  const restored = await prisma.auditLog.findFirst({ where: { ...where, action: 'moderation.restore' }, orderBy: { created_at: 'desc' }, select: { created_at: true } });
+  const removals = await prisma.auditLog.findMany({
+    where: { ...where, action: { in: ['moderation.hide', 'report.remove'] }, ...(restored && { created_at: { gt: restored.created_at } }) },
+    select: { actor_id: true },
+  });
+  for (const r of removals) await assertNotOutranked(actorId, r.actor_id);
+};
+
 const changeVisibility =
   (hidden: boolean) =>
   async (req: AuthRequest, res: Response): Promise<void> => {
@@ -260,6 +271,7 @@ const changeVisibility =
           : (await prisma.project.findUnique({ where: { id }, select: { user_id: true } }))?.user_id;
     // Missing content falls through to the 404 below.
     if (authorId) await assertCanModerate(req.userId!, authorId);
+    if (!hidden) await assertMayUndoRemoval(req.userId!, type, id);
 
     await prisma.$transaction(async (tx) => {
       if (type === 'post') {
