@@ -29,6 +29,7 @@ import searchRouter from './routes/search.js';
 import realtimeRouter from './routes/realtime.js';
 import { startReminders } from './jobs/reminders.js';
 import { startApplicationReminders } from './jobs/applicationReminders.js';
+import { startDecisionEmails } from './jobs/decisionEmails.js';
 import { startRetention } from './jobs/retention.js';
 import pointsRouter from './routes/points.js';
 import leaderboardRouter from './routes/leaderboard.js';
@@ -155,6 +156,7 @@ if (config.env !== 'test') {
   startRetention();
   startEventMail();
   startApplicationReminders();
+  startDecisionEmails();
 }
 
 export { app };

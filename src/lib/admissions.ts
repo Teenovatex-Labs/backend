@@ -14,14 +14,14 @@ export const windowState = (w: Pick<ApplicationWindow, 'opens_at' | 'closes_at'>
 
 // Test windows never count as "the" open or next window: the public, the reminders and the carry-forward of drafts only see real ones.
 export const findOpenWindow = (now = new Date()) =>
-  prisma.applicationWindow.findFirst({ where: { is_test: false, opens_at: { lte: now }, closes_at: { gt: now } }, orderBy: { opens_at: 'desc' } });
+  prisma.applicationWindow.findFirst({ where: { is_test: false, archived_at: null, opens_at: { lte: now }, closes_at: { gt: now } }, orderBy: { opens_at: 'desc' } });
 
 export const findNextWindow = (now = new Date()) =>
-  prisma.applicationWindow.findFirst({ where: { is_test: false, opens_at: { gt: now } }, orderBy: { opens_at: 'asc' } });
+  prisma.applicationWindow.findFirst({ where: { is_test: false, archived_at: null, opens_at: { gt: now } }, orderBy: { opens_at: 'asc' } });
 
 /** The open test window behind a private link, or null. Wrong or missing key is the same answer. */
 export const findTestWindow = (key: string | undefined | null, now = new Date()) =>
-  key ? prisma.applicationWindow.findFirst({ where: { is_test: true, test_key: key, opens_at: { lte: now }, closes_at: { gt: now } } }) : Promise.resolve(null);
+  key ? prisma.applicationWindow.findFirst({ where: { is_test: true, archived_at: null, test_key: key, opens_at: { lte: now }, closes_at: { gt: now } } }) : Promise.resolve(null);
 
 export const windowIsTest = async (window_id: string): Promise<boolean> =>
   (await prisma.applicationWindow.findUnique({ where: { id: window_id }, select: { is_test: true } }))?.is_test ?? false;
@@ -53,7 +53,7 @@ export const createWithReference = async <T>(make: (reference: string) => Promis
 /** Results stay private until the decision date: before then everything past "submitted" reads as under review. */
 export const publicStatus = (app: Pick<Application, 'status' | 'published_at'>, window: Pick<ApplicationWindow, 'decisions_publish_at'>, now = new Date()) => {
   const decided = app.status === 'accepted' || app.status === 'declined' || app.status === 'waitlisted';
-  if (decided && !(app.published_at && now >= window.decisions_publish_at)) return 'under_review';
+  if (decided && !app.published_at) return 'under_review';
   if (app.status === 'shortlisted') return 'under_review';
   return app.status;
 };

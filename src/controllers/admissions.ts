@@ -216,7 +216,7 @@ export const submitApplication = async (req: ApplicantRequest, res: Response): P
   if (app.status !== 'draft') throw new HttpError(409, 'ALREADY_SUBMITTED', 'This application was already submitted.');
   const window = await prisma.applicationWindow.findUniqueOrThrow({ where: { id: app.window_id } });
   // Closing is strict: the clock on our server decides, never the applicant's browser.
-  if (windowState(window) !== 'open') throw new HttpError(409, 'APPLICATIONS_CLOSED', 'Applications are closed. Your draft is saved for the next window.');
+  if (window.archived_at || windowState(window) !== 'open') throw new HttpError(409, 'APPLICATIONS_CLOSED', 'Applications are closed. Your draft is saved for the next window.');
   if (app.interests.length === 0) throw new HttpError(422, 'INCOMPLETE', 'Pick at least one interest before submitting.');
   if (!(await interviewState(app)).can_submit) throw new HttpError(422, 'INTERVIEW_INCOMPLETE', 'Finish the questions with Alfred before submitting.');
 

@@ -12,6 +12,8 @@ import { OFFER_HOURS, RETENTION_MS, windowIsTest } from '../lib/admissions.js';
 import { hashToken } from '../lib/tokens.js';
 import crypto from 'node:crypto';
 import { sendClarificationRequest, sendInterviewInvite, sendWaitlistOffer } from '../lib/admissionsEmail.js';
+import { defaultDecisionCopy, renderDecision, type DecisionCopy, type DecisionKind } from '../lib/decisionEmail.js';
+import { isDecision, publishDecision } from '../lib/publishDecision.js';
 import { summarise } from '../lib/alfred/summary.js';
 import type { AuthRequest } from '../middleware/auth.js';
 
@@ -39,6 +41,7 @@ const summary = (a: { id: string; reference: string; status: ApplicationStatus; 
   interview_invited_at: (a as { interview_invited_at?: Date | null }).interview_invited_at?.toISOString() ?? null,
   id: a.id, reference: a.reference, status: a.status, full_name: a.full_name, age: ageOn(a.birth_date),
   country: a.country, submitted_at: a.submitted_at?.toISOString() ?? null, claimed_by: a.claimed_by, window_id: a.window_id,
+  published_at: (a as { published_at?: Date | null }).published_at?.toISOString() ?? null,
 });
 
 export const listApplications = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -46,6 +49,8 @@ export const listApplications = async (req: AuthRequest, res: Response): Promise
   const page = Math.max(1, Number(q.page) || 1);
   const where: Prisma.ApplicationWhereInput = {
     status: q.status ? (q.status as ApplicationStatus) : { not: 'draft' },
+    // The default queue is work still needing release. Sent decisions stay in History and explicit filters.
+    ...(!q.status && { published_at: null }),
     ...(q.window_id && { window_id: q.window_id }),
     // Rehearsals stay out of the real queue unless asked for (or the window is named outright).
     ...(!q.window_id && q.include_test !== '1' && { window: { is_test: false } }),
@@ -135,6 +140,7 @@ export const getApplication = async (req: AuthRequest, res: Response): Promise<v
     current_skills: app.current_skills, learning_goals: app.learning_goals,
     portfolio_url: app.portfolio_url, github_url: app.github_url, linkedin_url: app.linkedin_url,
     second_reviewer_id: app.second_reviewer_id, decided_by: app.decided_by, decision_note: app.decision_note,
+    decision_email_subject: app.decision_email_subject, decision_email_body: app.decision_email_body,
     answers: answers.map((a) => ({ id: a.id, position: a.position, question: a.question_text, source: a.source, format: a.format, criterion: a.criterion, answer: ((a.answer as { text?: unknown } | null)?.text as string | undefined) ?? '' })),
     attachments: attachments.map((a) => ({ id: a.id, kind: a.kind, url: a.url, filename: a.filename, scan_status: a.scan_status })),
     clarifications: clarifications.map((c) => ({ id: c.id, question: c.question, response: c.response, status: c.status, due_at: c.due_at.toISOString() })),
@@ -199,13 +205,79 @@ export const decide = async (req: AuthRequest, res: Response): Promise<void> => 
   if (app.second_reviewer_id && !reviews.some((r) => r.reviewer_id === app.second_reviewer_id)) {
     throw new HttpError(409, 'SECOND_REVIEW_PENDING', 'Wait for the second reviewer to finish');
   }
-  const b = req.body as { decision: Decision; note?: string | null; feedback?: string | null };
-  await prisma.application.update({
+  const b = req.body as { decision: Decision; note?: string | null; feedback?: string | null; delivery: 'now' | 'scheduled'; email_subject?: string; email_body?: string };
+  const updated = await prisma.application.update({
     where: { id: app.id },
-    data: { status: STATUS_FOR[b.decision], decided_by: req.userId, decided_at: new Date(), decision_note: b.note ?? null, decline_feedback: b.decision === 'decline' ? b.feedback ?? null : null },
+    data: { status: STATUS_FOR[b.decision], decided_by: req.userId, decided_at: new Date(), decision_note: b.note ?? null, decline_feedback: b.decision === 'decline' ? b.feedback ?? null : null, decision_email_subject: b.email_subject ?? null, decision_email_body: b.email_body ?? null },
   });
-  await audit(req.userId!, 'application.decide', { type: 'application', id: app.id }, { decision: b.decision });
-  res.json({ message: 'Decision saved. It stays private until the release date.' });
+  await audit(req.userId!, 'application.decide', { type: 'application', id: app.id }, { decision: b.decision, delivery: b.delivery });
+  if (b.delivery === 'now') {
+    const window = await prisma.applicationWindow.findUniqueOrThrow({ where: { id: app.window_id } });
+    try {
+      await publishDecision(updated, window, req.userId!);
+    } catch (err) {
+      console.error('Immediate decision email failed:', err);
+      throw new HttpError(502, 'EMAIL_FAILED', 'Decision saved, but the email failed. Retry Send now on this application.');
+    }
+    await audit(req.userId!, 'application.send_decision', { type: 'application', id: app.id });
+    res.json({ message: 'Decision saved and email sent.' });
+    return;
+  }
+  res.json({ message: 'Decision saved for scheduled release.' });
+};
+
+export const previewDecisionEmail = async (req: AuthRequest, res: Response): Promise<void> => {
+  const app = await find(String(req.params.id));
+  const b = req.body as { kind: DecisionKind; subject?: string; body?: string };
+  const copy = b.subject && b.body ? { subject: b.subject, body: b.body } : app.decision_email_subject && app.decision_email_body && app.status === b.kind ? { subject: app.decision_email_subject, body: app.decision_email_body } : defaultDecisionCopy(b.kind);
+  const window = await prisma.applicationWindow.findUniqueOrThrow({ where: { id: app.window_id } });
+  const link = b.kind === 'accepted' ? `${config.appUrl}/signup?invite=PREVIEW_ONLY` : `${config.appUrl}/apply`;
+  res.json({ ...renderDecision(b.kind, app.full_name.trim().split(/\s+/)[0] || 'there', link, copy, window.is_test), subject_template: copy.subject, body_template: copy.body, preview_only: true });
+};
+
+export const previewBulkEmail = async (req: AuthRequest, res: Response): Promise<void> => {
+  const b = req.body as { kind: DecisionKind; first_name: string; subject?: string; body?: string };
+  const copy = b.subject && b.body ? { subject: b.subject, body: b.body } : defaultDecisionCopy(b.kind);
+  const link = b.kind === 'accepted' ? `${config.appUrl}/signup?invite=PREVIEW_ONLY` : `${config.appUrl}/apply`;
+  res.json({ ...renderDecision(b.kind, b.first_name, link, copy), subject_template: copy.subject, body_template: copy.body, preview_only: true });
+};
+
+export const sendDecisionNow = async (req: AuthRequest, res: Response): Promise<void> => {
+  const app = await find(String(req.params.id));
+  if (!isDecision(app.status)) throw new HttpError(409, 'NOT_DECIDED', 'Decide this application first');
+  if (app.published_at) throw new HttpError(409, 'ALREADY_SENT', 'This decision was already released');
+  const window = await prisma.applicationWindow.findUniqueOrThrow({ where: { id: app.window_id } });
+  const b = req.body as { subject?: string; body?: string };
+  const copy = b.subject && b.body ? { subject: b.subject, body: b.body } : undefined;
+  try {
+    await publishDecision(app, window, req.userId!, copy);
+  } catch (err) {
+    console.error('Decision email failed:', err);
+    throw new HttpError(502, 'EMAIL_FAILED', 'Email failed; the decision remains ready to retry');
+  }
+  await audit(req.userId!, 'application.send_decision', { type: 'application', id: app.id });
+  res.json({ sent: true });
+};
+
+export const sendDecisionsNow = async (req: AuthRequest, res: Response): Promise<void> => {
+  const b = req.body as { window_id: string; ids?: string[]; all?: boolean; templates?: Partial<Record<DecisionKind, DecisionCopy>> };
+  const window = await prisma.applicationWindow.findUnique({ where: { id: b.window_id } });
+  if (!window) throw new HttpError(404, 'NOT_FOUND', 'Window not found');
+  const where: Prisma.ApplicationWhereInput = { window_id: b.window_id, status: { in: ['accepted', 'declined', 'waitlisted'] }, published_at: null, ...(b.ids && { id: { in: b.ids } }) };
+  const apps = await prisma.application.findMany({ where, orderBy: { decided_at: 'asc' }, take: b.all ? 50 : 400 });
+  let sent = 0;
+  const failed: string[] = [];
+  for (const app of apps) {
+    try {
+      if (await publishDecision(app, window, req.userId!, b.templates?.[app.status as DecisionKind])) sent++;
+    } catch (err) {
+      console.error('Decision email failed:', err);
+      failed.push(app.id);
+    }
+  }
+  const remaining = b.all ? await prisma.application.count({ where }) : 0;
+  await audit(req.userId!, 'application.send_decisions_bulk', { type: 'application_window', id: b.window_id }, { sent, failed: failed.length, selected: b.ids?.length ?? null });
+  res.json({ sent, failed, remaining });
 };
 
 /** Changes a decision after the fact. Needs a written reason, is audited, and cancels any unused invitation. */

@@ -110,7 +110,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
   // Membership is by invitation once the gate is on. A link is checked whenever one is sent, so a
   // bad link is never silently ignored. Nothing is consumed until the account is written.
   const gated = gateIsOn() || !!invite_token;
-  const invitation = gated ? await checkInvitation(invite_token, email, existingByEmail?.id) : null;
+  const invitation = gated ? await checkInvitation(invite_token, email, existingByEmail?.id, birth_date) : null;
   if (invitation?.problem) {
     res.status(invitation.problem === 'INVITE_REQUIRED' ? 403 : 400).json({ error: inviteMessage[invitation.problem], code: invitation.problem });
     return;
@@ -521,7 +521,7 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
       // An unverified signup is not an existing member. If admissions is gated,
       // Google proving email ownership must still consume the acceptance invite.
       const invitation = hadUnverifiedCredentials && (gateIsOn() || invite_token)
-        ? await checkInvitation(invite_token, payload.email, existingByEmail.id)
+        ? await checkInvitation(invite_token, payload.email, existingByEmail.id, existingByEmail.birth_date)
         : null;
       if (invitation?.problem) {
         res.status(invitation.problem === 'INVITE_REQUIRED' ? 403 : 400).json({ error: inviteMessage[invitation.problem], code: invitation.problem });
@@ -546,6 +546,7 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
               verification_attempts: 0,
             }),
             ...(invite?.role === 'member' && onboardingStart()),
+            ...(invite?.source === 'admin' && invite.role === 'member' && { birth_date: invite.birth_date }),
           },
         });
         if (invite?.role === 'member') {
@@ -586,6 +587,7 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
             email_verified: true,
             settings: { create: {} },
             ...(invite?.role === 'member' && onboardingStart()),
+            ...(invite?.source === 'admin' && invite.role === 'member' && { birth_date: invite.birth_date }),
           },
         });
         if (invite) {
