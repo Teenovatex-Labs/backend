@@ -117,3 +117,27 @@ export const searchLimiter = limiter({
   keyGenerator: byUser,
   message: { error: 'Slow down a little and try again shortly', code: 'RATE_LIMITED' },
 });
+
+// Event registration needs no account and sends email. A whole class may share one school network, so this is
+// roomier than the contact form.
+export const eventRegisterLimiter = limiter({
+  windowMs: 10 * 60_000,
+  max: 40,
+  message: { error: 'Too many registrations from this network. Try again in a few minutes.', code: 'RATE_LIMITED' },
+});
+
+// Ticket and signing links: only failures count, because guessing is what needs stopping.
+export const eventLinkLimiter = limiter({
+  windowMs: 15 * 60_000,
+  max: 30,
+  skipSuccessfulRequests: true,
+  message: { error: 'Too many attempts. Try again later.', code: 'RATE_LIMITED' },
+});
+
+// The queue at the door moves quickly.
+export const eventCheckInLimiter = limiter({
+  windowMs: 60_000,
+  max: 90,
+  keyGenerator: byUser,
+  message: { error: 'Slow down a little and try again shortly', code: 'RATE_LIMITED' },
+});

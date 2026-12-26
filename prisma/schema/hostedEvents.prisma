@@ -1,0 +1,249 @@
+// The event platform (events.teenovatex.org). Kept apart from the member app's simple `events`
+// table: these events take registrations from people without an account, have co-organizers,
+// signed documents, scheduled emails and check-in.
+
+enum HostedEventStatus {
+  draft
+  published
+  cancelled
+}
+
+enum EventOrganizerRole {
+  // Everything the owner can do except delete the event.
+  cohost
+  // Check-in only: sees names and tickets, never contact details.
+  checkin
+}
+
+enum EventGuestStatus {
+  invited
+  pending
+  approved
+  waitlisted
+  declined
+  cancelled
+}
+
+enum EventSignerType {
+  guest
+  // The parent or guardian for anyone under 18, the guest themselves otherwise.
+  guardian_if_minor
+}
+
+enum EventSignatureStatus {
+  sent
+  viewed
+  signed
+  declined
+  voided
+}
+
+enum EventCampaignStatus {
+  scheduled
+  done
+  cancelled
+}
+
+enum EventMailStatus {
+  queued
+  sending
+  sent
+  failed
+}
+
+model HostedEvent {
+  id                 String            @id @default(uuid())
+  slug               String            @unique
+  title              String
+  description        String
+  starts_at          DateTime
+  ends_at            DateTime?
+  timezone           String            @default("Africa/Lagos")
+  location           String?
+  // On by default because most guests are minors: only confirmed guests see where to go.
+  hide_location      Boolean           @default(true)
+  cover_url          String?
+  capacity           Int?
+  status             HostedEventStatus @default(draft)
+  // Unlisted events open by link but never appear in the public list.
+  listed             Boolean           @default(true)
+  registration_open  Boolean           @default(true)
+  approval_required  Boolean           @default(false)
+  waitlist_enabled   Boolean           @default(true)
+  // [{ id, label, type: text|select|checkbox, required, options? }]
+  questions          Json              @default("[]")
+  // Automatic emails: a day and an hour before, and a nudge every N days for unsigned documents (0 = off).
+  auto_reminders     Boolean           @default(true)
+  sign_reminder_days Int               @default(3)
+  // Asks guests how it went once the event is over.
+  feedback_email     Boolean           @default(true)
+  // Shows how many are coming, and the names of guests who agreed to be shown.
+  show_guests        Boolean           @default(true)
+  created_by         String?
+  created_at         DateTime          @default(now())
+  updated_at         DateTime          @updatedAt
+
+  organizers EventOrganizer[]
+  guests     EventGuest[]
+  documents  EventDocument[]
+  campaigns  EventCampaign[]
+  mail       EventMail[]
+
+  @@index([status, starts_at])
+  @@map("hosted_events")
+}
+
+model EventOrganizer {
+  event_id   String
+  user_id    String
+  role       EventOrganizerRole @default(cohost)
+  added_by   String?
+  // Whether this person is named as a host on the public page.
+  listed     Boolean            @default(false)
+  created_at DateTime           @default(now())
+
+  event HostedEvent @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  user  User        @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@id([event_id, user_id])
+  @@map("event_organizers")
+}
+
+model EventGuest {
+  id              String           @id @default(uuid())
+  event_id        String
+  user_id         String?
+  full_name       String
+  // Always stored lowercase.
+  email           String
+  // Only "under 18 or not" is kept, never a date of birth.
+  is_minor        Boolean          @default(false)
+  guardian_name   String?
+  guardian_email  String?
+  answers         Json             @default("{}")
+  // Off unless the guest ticks the box: most guests are minors, so names are private by default.
+  show_name       Boolean          @default(false)
+  status          EventGuestStatus @default(pending)
+  // What the QR code holds.
+  code            String           @unique
+  checked_in_at   DateTime?
+  checked_in_by   String?
+  feedback_rating Int?
+  feedback_text   String?
+  created_at      DateTime         @default(now())
+  updated_at      DateTime         @updatedAt
+
+  event      HostedEvent      @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  user       User?            @relation(fields: [user_id], references: [id], onDelete: SetNull)
+  signatures EventSignature[]
+
+  @@unique([event_id, email])
+  @@index([event_id, status])
+  @@map("event_guests")
+}
+
+model EventDocument {
+  id         String          @id @default(uuid())
+  event_id   String
+  title      String
+  signer     EventSignerType @default(guardian_if_minor)
+  // A required document must be signed before the guest counts as confirmed.
+  required   Boolean         @default(true)
+  // [{ id, type: signature|initials|name|date|text|checkbox, page, x, y, w, h, label?, required }], positions as 0-1 of the page.
+  fields     Json            @default("[]")
+  page_count Int
+  file       Bytes
+  sha256     String
+  // Set on first send. The file and fields are frozen from then on, so everyone signs the same thing.
+  sent_at    DateTime?
+  created_by String?
+  created_at DateTime        @default(now())
+
+  event      HostedEvent      @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  signatures EventSignature[]
+
+  @@index([event_id])
+  @@map("event_documents")
+}
+
+model EventSignature {
+  id             String               @id @default(uuid())
+  document_id    String
+  guest_id       String
+  signer_name    String
+  signer_email   String
+  status         EventSignatureStatus @default(sent)
+  sent_at        DateTime             @default(now())
+  viewed_at      DateTime?
+  signed_at      DateTime?
+  declined_at    DateTime?
+  decline_reason String?
+  reminded_at    DateTime?
+  // The name the signer typed when signing, and evidence for the certificate page.
+  signed_name    String?
+  ip             String?
+  user_agent     String?
+  signed_file    Bytes?
+  signed_sha256  String?
+
+  document EventDocument @relation(fields: [document_id], references: [id], onDelete: Cascade)
+  guest    EventGuest    @relation(fields: [guest_id], references: [id], onDelete: Cascade)
+
+  @@unique([document_id, guest_id])
+  @@index([status])
+  @@map("event_signatures")
+}
+
+model EventCampaign {
+  id           String              @id @default(uuid())
+  event_id     String
+  // all, approved, checked_in, pending, waitlisted, unsigned, guardians, organizers, past
+  audience     String
+  subject      String
+  body         String
+  next_send_at DateTime
+  // Null sends once; otherwise again every N days until repeat_until (or the event starts).
+  repeat_days  Int?
+  repeat_until DateTime?
+  runs         Int                 @default(0)
+  status       EventCampaignStatus @default(scheduled)
+  created_by   String?
+  created_at   DateTime            @default(now())
+
+  event HostedEvent @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  mail  EventMail[]
+
+  @@index([status, next_send_at])
+  @@map("event_campaigns")
+}
+
+// Every event email waits here, so a daily sending limit delays mail instead of losing it.
+model EventMail {
+  id          String          @id @default(uuid())
+  event_id    String
+  campaign_id String?
+  to          String
+  subject     String
+  html        String
+  // The same key is never queued twice.
+  dedupe_key  String          @unique
+  status      EventMailStatus @default(queued)
+  attempts    Int             @default(0)
+  claimed_at  DateTime?
+  sent_at     DateTime?
+  created_at  DateTime        @default(now())
+
+  event    HostedEvent    @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  campaign EventCampaign? @relation(fields: [campaign_id], references: [id], onDelete: SetNull)
+
+  @@index([status, created_at])
+  @@map("event_mail")
+}
+
+// People who asked not to hear about future events. Emails about an event they are going to still reach them.
+model EventOptOut {
+  email      String   @id
+  created_at DateTime @default(now())
+
+  @@map("event_opt_outs")
+}

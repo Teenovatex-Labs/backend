@@ -1,0 +1,281 @@
+import { PDFDocument } from 'pdf-lib';
+import request from 'supertest';
+import sharp from 'sharp';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { app } from '../src/app.js';
+import { prisma } from '../src/db.js';
+import { runCampaigns, runEventReminders } from '../src/jobs/eventMail.js';
+import { makeToken, stopUrl } from '../src/lib/hostedEvents/links.js';
+import { drainMail } from '../src/lib/hostedEvents/mail.js';
+import { makeUser } from './factories.js';
+import { resetDb } from './helpers.js';
+
+const API = '/api/v1/hosted-events';
+const HOUR = 3_600_000;
+const at = (h: number) => new Date(Date.now() + h * HOUR);
+type Auth = { Authorization: string };
+
+const makeEvent = (over: Record<string, unknown> = {}) =>
+  prisma.hostedEvent.create({ data: { slug: `e-${Math.random().toString(36).slice(2, 9)}`, title: 'Build Day', description: 'Come and build.', starts_at: at(240), status: 'published', cover_url: 'https://x.test/c.webp', location: '12 Secret Road', ...over } });
+const adult = (n: string, over: Record<string, unknown> = {}) => ({ full_name: `Guest ${n}`, email: `${n}@example.com`, is_minor: false, ...over });
+const teen = (n: string, over: Record<string, unknown> = {}) => adult(n, { is_minor: true, guardian_name: 'Mama Bisi', guardian_email: `parent-${n}@example.com`, ...over });
+const register = (slug: string, body: object) => request(app).post(`${API}/${slug}/register`).send(body);
+const guest = (email: string) => prisma.eventGuest.findFirstOrThrow({ where: { email } });
+const mailTo = (to: string) => prisma.eventMail.findMany({ where: { to }, orderBy: { created_at: 'asc' } });
+const pdf = async (pages = 2) => { const d = await PDFDocument.create(); for (let i = 0; i < pages; i++) d.addPage([595, 842]); return Buffer.from(await d.save({ useObjectStreams: false })); };
+const png = async () => `data:image/png;base64,${(await sharp({ create: { width: 200, height: 60, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } }).png().toBuffer()).toString('base64')}`;
+const FIELDS = [
+  { id: 's1', type: 'signature', page: 1, x: 0.1, y: 0.8, w: 0.3, h: 0.06, required: true },
+  { id: 'i1', type: 'initials', page: 0, x: 0.8, y: 0.9, w: 0.1, h: 0.04, required: true },
+  { id: 'n1', type: 'name', page: 1, x: 0.1, y: 0.7, w: 0.3, h: 0.03, required: true },
+  { id: 'd1', type: 'date', page: 1, x: 0.5, y: 0.8, w: 0.2, h: 0.03, required: true },
+  { id: 't1', type: 'text', page: 0, x: 0.1, y: 0.5, w: 0.5, h: 0.03, label: 'Allergies', required: true },
+];
+const releaseDoc = async (auth: Auth, eventId: string) => {
+  const up = await request(app).post(`${API}/manage/${eventId}/documents`).set(auth).attach('file', await pdf(), { filename: 'Consent_form.pdf', contentType: 'application/pdf' });
+  expect(up.status).toBe(201);
+  expect((await request(app).patch(`${API}/manage/${eventId}/documents/${up.body.id}`).set(auth).send({ fields: FIELDS })).status).toBe(200);
+  const sent = await request(app).post(`${API}/manage/${eventId}/documents/${up.body.id}/send`).set(auth);
+  expect(sent.status).toBe(200);
+  return up.body.id as string;
+};
+
+beforeEach(resetDb);
+afterAll(() => prisma.$disconnect());
+
+describe('publishing and access', () => {
+  it('will not publish without a cover, and keeps drafts out of sight', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const { body: e } = await request(app).post(`${API}/manage`).set(admin.auth).send({ title: 'Build Day', starts_at: at(48).toISOString() });
+    expect(e).toMatchObject({ status: 'draft', slug: 'build-day' });
+    expect((await request(app).get(`${API}/build-day`)).status).toBe(404);
+    expect((await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ status: 'published' })).body.code).toBe('COVER_REQUIRED');
+    await prisma.hostedEvent.update({ where: { id: e.id }, data: { cover_url: 'https://x.test/c.webp' } });
+    expect((await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ status: 'published' })).status).toBe(200);
+    expect((await request(app).get(API)).body.upcoming).toHaveLength(1);
+    expect((await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ slug: 'manage' })).body.code).toBe('LINK_TAKEN');
+  });
+
+  it('gives an event organizer that one event and nothing else', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const helper = await makeUser();
+    const mine = await makeEvent();
+    const other = await makeEvent();
+    expect((await request(app).post(`${API}/manage/${mine.id}/team`).set(admin.auth).send({ email: helper.user.email, role: 'cohost' })).status).toBe(201);
+    expect((await request(app).get(`${API}/manage`).set(helper.auth)).body).toMatchObject({ can_create: false, events: [{ id: mine.id }] });
+    expect((await request(app).get(`${API}/manage/${mine.id}`).set(helper.auth)).status).toBe(200);
+    expect((await request(app).get(`${API}/manage/${other.id}`).set(helper.auth)).status).toBe(404);
+    expect((await request(app).post(`${API}/manage`).set(helper.auth).send({ title: 'Mine now', starts_at: at(5).toISOString() })).status).toBe(403);
+    expect((await request(app).delete(`${API}/manage/${mine.id}`).set(helper.auth)).status).toBe(403);
+    expect((await request(app).get('/api/v1/admin/users').set(helper.auth)).status).toBe(403);
+    // People from other events are not theirs to email.
+    expect((await request(app).get(`${API}/manage/${mine.id}/emails/audience?audience=past`).set(helper.auth)).status).toBe(403);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: helper.user.id } })).role).toBe('member');
+    await request(app).delete(`${API}/manage/${mine.id}/team/${helper.user.id}`).set(admin.auth);
+    expect((await request(app).get(`${API}/manage/${mine.id}`).set(helper.auth)).status).toBe(404);
+  });
+
+  it('shows door staff names but no contact details, and nothing to edit', async () => {
+    const door = await makeUser();
+    const e = await makeEvent();
+    await prisma.eventOrganizer.create({ data: { event_id: e.id, user_id: door.user.id, role: 'checkin' } });
+    await register(e.slug, teen('ada'));
+    const { body } = await request(app).get(`${API}/manage/${e.id}/guests`).set(door.auth);
+    expect(body.guests[0].full_name).toBe('Guest ada');
+    expect(JSON.stringify(body)).not.toMatch(/@example\.com|Mama/);
+    expect((await request(app).get(`${API}/manage/${e.id}/documents`).set(door.auth)).status).toBe(403);
+    expect((await request(app).patch(`${API}/manage/${e.id}`).set(door.auth).send({ title: 'Hacked it' })).status).toBe(403);
+  });
+});
+
+describe('registration', () => {
+  it('needs a guardian for a minor, and hides names and the venue from the public', async () => {
+    const e = await makeEvent();
+    expect((await register(e.slug, adult('a', { is_minor: true }))).status).toBe(400);
+    expect((await register(e.slug, teen('a', { guardian_email: 'a@example.com' }))).status).toBe(400);
+    await register(e.slug, teen('a', { full_name: 'Ada Obi' }));
+    await register(e.slug, teen('b', { full_name: 'Bola Ade', show_name: true }));
+    const { body } = await request(app).get(`${API}/${e.slug}`);
+    expect(body).toMatchObject({ going: 2, faces: ['Bola A.'], location: null, location_hidden: true });
+    expect(JSON.stringify(body)).not.toMatch(/Ada|Secret|@example/);
+    await prisma.hostedEvent.update({ where: { id: e.id }, data: { show_guests: false } });
+    expect((await request(app).get(`${API}/${e.slug}`)).body).toMatchObject({ going: null, faces: [] });
+  });
+
+  it('answers the same for a new and a known address, and emails the ticket only once an hour', async () => {
+    const e = await makeEvent();
+    const first = await register(e.slug, adult('a'));
+    const again = await register(e.slug, adult('a', { full_name: 'Someone Else' }));
+    await register(e.slug, adult('a'));
+    expect([again.status, again.body]).toEqual([first.status, first.body]);
+    expect((await guest('a@example.com')).full_name).toBe('Guest a');
+    expect(await mailTo('a@example.com')).toHaveLength(2);
+  });
+
+  it('holds capacity under a rush, then promotes from the waitlist in order', async () => {
+    const e = await makeEvent({ capacity: 2 });
+    await Promise.all(['a', 'b', 'c', 'd'].map((n) => register(e.slug, adult(n))));
+    expect(await prisma.eventGuest.count({ where: { status: 'approved' } })).toBe(2);
+    const next = await prisma.eventGuest.findFirstOrThrow({ where: { status: 'waitlisted' }, orderBy: { created_at: 'asc' } });
+    const leaving = await prisma.eventGuest.findFirstOrThrow({ where: { status: 'approved' } });
+    expect((await request(app).post(`${API}/ticket/${makeToken('ticket', leaving.id)}/reply`).send({ going: false })).body.status).toBe('cancelled');
+    expect((await guest(next.email)).status).toBe('approved');
+    expect((await mailTo(next.email)).at(-1)!.subject).toMatch(/You're in/);
+  });
+
+  it('checks answers and refuses a made-up ticket link', async () => {
+    const e = await makeEvent({ questions: [{ id: 'size', label: 'T-shirt size', type: 'select', required: true, options: ['S', 'M'] }] });
+    expect((await register(e.slug, adult('a'))).body.code).toBe('ANSWER_REQUIRED');
+    expect((await register(e.slug, adult('a', { answers: { size: 'XL' } }))).body.code).toBe('ANSWER_INVALID');
+    expect((await register(e.slug, adult('a', { answers: { size: 'M', other: 'x' } }))).status).toBe(202);
+    const g = await guest('a@example.com');
+    expect(g.answers).toEqual({ size: 'M' });
+    expect((await request(app).get(`${API}/ticket/${makeToken('ticket', g.id)}`)).body).toMatchObject({ guest: { code: g.code }, event: { location: '12 Secret Road' } });
+    expect((await request(app).get(`${API}/ticket/${g.id}_${'0'.repeat(40)}`)).status).toBe(404);
+    expect((await request(app).get(`${API}/ticket/${makeToken('sign', g.id)}`)).status).toBe(404);
+  });
+});
+
+describe('documents', () => {
+  it('sends to the parent, seals a signed PDF, and only then lets the guest straight in', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const door = await makeUser();
+    const e = await makeEvent();
+    await prisma.eventOrganizer.create({ data: { event_id: e.id, user_id: door.user.id, role: 'checkin' } });
+    await register(e.slug, teen('ada'));
+    const docId = await releaseDoc(admin.auth, e.id);
+    // Someone who registers after the document went out gets it too.
+    await register(e.slug, adult('late'));
+    expect(await prisma.eventSignature.count()).toBe(2);
+    const s = await prisma.eventSignature.findFirstOrThrow({ where: { signer_email: 'parent-ada@example.com' } });
+    expect((await mailTo('parent-ada@example.com'))[0]!.html).toContain(makeToken('sign', s.id));
+
+    // Not signed: the door cannot wave them through, an organizer can.
+    const g = await guest('ada@example.com');
+    const scan = (auth: Auth, extra = {}) => request(app).post(`${API}/manage/${e.id}/check-in`).set(auth).send({ code: g.code, ...extra });
+    expect((await scan(door.auth)).body).toMatchObject({ result: 'unsigned', can_override: false });
+    expect((await scan(door.auth, { override: true })).status).toBe(403);
+
+    const link = `${API}/sign/${makeToken('sign', s.id)}`;
+    expect((await request(app).get(link)).body).toMatchObject({ status: 'viewed', guest_name: 'Guest ada', for_self: false });
+    const good = { name: 'Bísí Ọláwálé', consent: true, signature: await png(), initials: await png(), values: { t1: 'None', d1: '1 Jan 1999' } };
+    expect((await request(app).post(link).send({ ...good, consent: false })).status).toBe(400);
+    expect((await request(app).post(link).send({ ...good, values: {} })).body.code).toBe('FIELD_REQUIRED');
+    expect((await request(app).post(link).send({ ...good, initials: undefined })).body.code).toBe('FIELD_REQUIRED');
+    expect((await request(app).post(link).send(good)).status).toBe(200);
+
+    const done = await prisma.eventSignature.findUniqueOrThrow({ where: { id: s.id } });
+    expect(done).toMatchObject({ status: 'signed', signed_name: 'Bísí Ọláwálé' });
+    expect((await PDFDocument.load(done.signed_file!)).getPageCount()).toBe(3); // two pages and the certificate
+    const mine = await request(app).get(`${API}/manage/${e.id}/signatures/${s.id}/file`).set(admin.auth);
+    expect(mine.headers['content-type']).toBe('application/pdf');
+
+    // Signing again changes nothing, and a sent document is frozen.
+    await request(app).post(link).send({ ...good, name: 'Somebody Else' });
+    expect((await prisma.eventSignature.findUniqueOrThrow({ where: { id: s.id } })).signed_name).toBe('Bísí Ọláwálé');
+    expect((await request(app).patch(`${API}/manage/${e.id}/documents/${docId}`).set(admin.auth).send({ fields: [] })).body.code).toBe('DOCUMENT_SENT');
+    expect((await request(app).delete(`${API}/manage/${e.id}/documents/${docId}`).set(admin.auth)).body.code).toBe('HAS_SIGNATURES');
+
+    expect((await scan(door.auth)).body.result).toBe('in');
+    expect((await scan(door.auth)).body.result).toBe('already');
+  });
+
+  it('moves an unsigned form when a parent email is corrected, and kills the old link', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent();
+    await register(e.slug, teen('ada'));
+    await releaseDoc(admin.auth, e.id);
+    const old = await prisma.eventSignature.findFirstOrThrow();
+    const g = await guest('ada@example.com');
+    const fix = await request(app).patch(`${API}/manage/${e.id}/guests/${g.id}`).set(admin.auth).send(teen('ada', { guardian_email: 'right@example.com' }));
+    expect(fix.status).toBe(200);
+    expect((await request(app).get(`${API}/sign/${makeToken('sign', old.id)}`)).status).toBe(404);
+    expect(await mailTo('right@example.com')).toHaveLength(1);
+  });
+});
+
+describe('email', () => {
+  it('stops at the daily limit, retries failures, and never sends one email twice', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent();
+    for (const n of ['a', 'b', 'c']) await register(e.slug, adult(n));
+    const sent: string[] = [];
+    const ok = async (m: { to: string }) => { sent.push(m.to); };
+    expect(await drainMail(new Date(), 2, ok)).toBe(2);
+    expect(await drainMail(new Date(), 2, ok)).toBe(0);
+    expect(await drainMail(new Date(Date.now() + 25 * HOUR), 2, ok)).toBe(1);
+    expect(sent.sort()).toEqual(['a@example.com', 'b@example.com', 'c@example.com']);
+
+    await register(e.slug, adult('d'));
+    for (let i = 0; i < 4; i++) await drainMail(new Date(), 100, async () => { throw new Error('down'); });
+    expect((await mailTo('d@example.com'))[0]!.status).toBe('failed');
+    expect((await request(app).post(`${API}/manage/${e.id}/emails/retry`).set(admin.auth)).body.retried).toBe(1);
+    expect(await drainMail(new Date(), 100, ok)).toBe(1);
+  });
+
+  it('repeats on schedule until the event, filling in names', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent({ starts_at: at(24 * 5) });
+    await register(e.slug, adult('a', { full_name: 'Ada Obi' }));
+    const post = (b: object) => request(app).post(`${API}/manage/${e.id}/emails`).set(admin.auth).send(b);
+    expect((await post({ audience: 'approved', subject: 'Hello {name}', body: 'See you at {event}', repeat_days: 2 })).status).toBe(201);
+    const count = () => prisma.eventMail.count({ where: { subject: 'Hello Ada' } });
+    expect(await count()).toBe(1);
+    await runCampaigns();
+    expect(await count()).toBe(1);
+    await runCampaigns(at(24 * 2 + 1));
+    await runCampaigns(at(24 * 4 + 1));
+    await runCampaigns(at(24 * 9));
+    expect(await count()).toBe(3);
+    expect((await prisma.eventCampaign.findFirstOrThrow()).status).toBe('done');
+    // A test goes to the writer alone.
+    expect((await post({ audience: 'approved', subject: 'Draft', body: 'Checking', test: true })).body.to).toBe(admin.user.email);
+    expect(await prisma.eventMail.count({ where: { subject: '[Test] Draft' } })).toBe(1);
+  });
+
+  it('writes to people who came before, except those who unsubscribed', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const old = await makeEvent({ starts_at: at(-500) });
+    const next = await makeEvent();
+    const row = (n: string, came: boolean) => prisma.eventGuest.create({ data: { event_id: old.id, full_name: n, email: `${n}@example.com`, status: 'approved', code: n, checked_in_at: came ? at(-499) : null } });
+    await Promise.all([row('came', true), row('noshow', false), row('quit', true)]);
+    const stop = stopUrl('quit@example.com').split('/').at(-1)!;
+    expect(stop).not.toContain('.');
+    expect((await request(app).post(`${API}/stop/${stop}`)).status).toBe(200);
+    expect((await request(app).get(`${API}/manage/${next.id}/emails/audience?audience=past`).set(admin.auth)).body.count).toBe(1);
+    await request(app).post(`${API}/manage/${next.id}/emails`).set(admin.auth).send({ audience: 'past', subject: 'We are back', body: 'Come again' });
+    const mail = await prisma.eventMail.findMany({ where: { subject: 'We are back' } });
+    expect(mail.map((m) => m.to)).toEqual(['came@example.com']);
+    expect(mail[0]!.html).toContain('/stop/');
+  });
+
+  it('reminds a day and an hour ahead, chases signatures, and asks for feedback after', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent({ starts_at: at(24 * 10) });
+    await register(e.slug, teen('ada'));
+    await releaseDoc(admin.auth, e.id);
+    const subjects = async (to: string) => (await mailTo(to)).map((m) => m.subject);
+    await runEventReminders(at(24 * 4));
+    await runEventReminders(at(24 * 4 + 1));
+    expect((await subjects('parent-ada@example.com')).filter((s) => s.startsWith('Reminder'))).toHaveLength(1);
+    await runEventReminders(at(24 * 9 + 2));
+    await runEventReminders(at(24 * 9 + 3));
+    await runEventReminders(at(24 * 10 - 0.5));
+    await runEventReminders(at(24 * 10 + 5));
+    await runEventReminders(at(24 * 10 + 6));
+    expect((await subjects('ada@example.com')).slice(1)).toEqual(['Coming up: Build Day', 'Starting soon: Build Day', 'How was Build Day?']);
+  });
+
+  it('tells guests when the plan changes or is cancelled', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent();
+    await register(e.slug, teen('ada'));
+    const patch = (b: object) => request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send(b);
+    await patch({ description: 'New words', notify: true });
+    await patch({ location: 'New Hall', notify: true });
+    await patch({ status: 'cancelled' });
+    expect((await mailTo('ada@example.com')).map((m) => m.subject).slice(1)).toEqual(['Updated: Build Day', 'Cancelled: Build Day']);
+    expect((await mailTo('parent-ada@example.com')).map((m) => m.subject)).toEqual(['Cancelled: Build Day']);
+    expect((await register(e.slug, adult('z'))).status).toBe(409);
+  });
+});

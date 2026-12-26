@@ -33,6 +33,15 @@ const buildSchema = (isProduction: boolean) => {
         .default(devDefault('http://localhost:3000,http://app.localhost:3000') as string),
       SITE_URL: z.string().default('https://www.teenovatex.org'),
       APP_URL: z.string().default('https://app.teenovatex.org'),
+      // The event platform. Links in event emails start here, and its origin may always call the API.
+      EVENTS_URL: z.string().url().default('https://events.teenovatex.org'),
+      // Organizers run events from the admin console.
+      ADMIN_URL: z.string().url().default('https://admin.teenovatex.org'),
+      // Event emails go through this Gmail account when both are set, otherwise through Resend.
+      GMAIL_USER: z.string().optional(),
+      GMAIL_APP_PASSWORD: z.string().optional(),
+      // Event emails per rolling 24 hours; the rest wait in the queue. Gmail allows about 500.
+      EVENT_EMAIL_DAILY_LIMIT: z.coerce.number().int().positive().default(400),
       GOOGLE_CLIENT_ID: z.string().optional(),
       RESEND_API_KEY: z.string().optional(),
       RESEND_FROM: z.string().default('TeenovateX Labs <onboarding@resend.dev>'),
@@ -109,6 +118,9 @@ export const parseConfig = (env: NodeJS.ProcessEnv) => {
     allowedOrigins: c.FRONTEND_URL.split(',').map((o) => o.trim()).filter(Boolean),
     siteUrl: c.SITE_URL,
     appUrl: c.APP_URL,
+    eventsUrl: c.EVENTS_URL.replace(/\/$/, ''),
+    adminUrl: c.ADMIN_URL.replace(/\/$/, ''),
+    eventMail: { gmailUser: c.GMAIL_USER, gmailPassword: c.GMAIL_APP_PASSWORD?.replace(/\s/g, ''), dailyLimit: c.EVENT_EMAIL_DAILY_LIMIT },
     googleClientId: c.GOOGLE_CLIENT_ID,
     resend: { apiKey: c.RESEND_API_KEY, from: c.RESEND_FROM },
     contactTo: c.CONTACT_TO,
