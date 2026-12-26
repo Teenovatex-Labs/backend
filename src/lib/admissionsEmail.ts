@@ -1,6 +1,7 @@
 import { config } from '../config.js';
 import { renderEmailShell } from './emailTemplate.js';
 import { send } from './resend.js';
+import { sendDecision, type DecisionCopy } from './decisionEmail.js';
 
 const APP_URL = config.appUrl;
 
@@ -60,61 +61,17 @@ export const sendApplicationReminderOpen = (email: string, test = false) =>
     { test }
   );
 
-export const sendAcceptance = (email: string, inviteToken: string, days: number, test = false) => {
+export const sendAcceptance = (email: string, inviteToken: string, days: number, test = false, copy?: DecisionCopy, firstName = 'there') => {
   const link = `${APP_URL}/signup?invite=${inviteToken}`;
-  return send(
-    email,
-    'You are in: welcome to TeenovateX',
-    renderEmailShell({
-      preheader: 'Your application was accepted.',
-      eyebrow: 'Decision',
-      heading: 'You&rsquo;re in.',
-      bodyHtml: `<p style="margin:0 0 12px;">Congratulations, your application was accepted. Use the button to create your account with this email address. The invitation works once and expires in ${days} days.</p>`,
-      ctaLabel: 'Create my account',
-      ctaHref: link,
-      footerNote: 'This invitation only works for the email address it was sent to.',
-    }),
-    'Acceptance',
-    link,
-    { test }
-  );
+  void days;
+  return sendDecision(email, 'accepted', firstName, link, copy, test);
 };
 
-export const sendDecline = (email: string, feedback: string | null, test = false) =>
-  send(
-    email,
-    'Your TeenovateX application',
-    renderEmailShell({
-      preheader: 'An update on your application.',
-      eyebrow: 'Decision',
-      heading: 'Not this time.',
-      bodyHtml: `<p style="margin:0 0 12px;">Thank you for applying. We were not able to offer you a place in this round, and that is not a judgement of you. You are welcome to apply again in a future window.</p>${feedback ? `<p style="margin:0;"><strong>A note from the team:</strong> ${feedback.replace(/</g, '&lt;')}</p>` : ''}`,
-      ctaLabel: 'See when we open again',
-      ctaHref: `${APP_URL}/apply`,
-      footerNote: 'You can reapply in any later window.',
-    }),
-    'Decline',
-    email,
-    { test }
-  );
+export const sendDecline = (email: string, feedback: string | null, test = false, copy?: DecisionCopy, firstName = 'there') =>
+  sendDecision(email, 'declined', firstName, `${APP_URL}/apply`, copy ?? (feedback ? { subject: 'Your TeenovateX application', body: `Thank you for applying, {first_name}. We were not able to offer you a place in this round. You are welcome to apply again in a future window.\n\nA note from the team: ${feedback}` } : undefined), test);
 
-export const sendWaitlisted = (email: string, test = false) =>
-  send(
-    email,
-    'Your TeenovateX application: waitlisted',
-    renderEmailShell({
-      preheader: 'You are on the waitlist.',
-      eyebrow: 'Decision',
-      heading: 'On the waitlist.',
-      bodyHtml: '<p style="margin:0;">We liked your application but this round is full. You stay on the waitlist until the next review, and we will contact you then with an update or clear next steps.</p>',
-      ctaLabel: 'Track my application',
-      ctaHref: `${APP_URL}/apply`,
-      footerNote: 'No action is needed from you.',
-    }),
-    'Waitlist',
-    email,
-    { test }
-  );
+export const sendWaitlisted = (email: string, test = false, copy?: DecisionCopy, firstName = 'there') =>
+  sendDecision(email, 'waitlisted', firstName, `${APP_URL}/apply`, copy, test);
 
 export const sendClarificationRequest = (email: string, days: number, test = false) =>
   send(

@@ -8,7 +8,7 @@ import { hashToken } from './tokens.js';
 
 export const ONBOARDING_DAYS = 7;
 
-export type InviteProblem = 'CONSENT_REQUIRED' | 'INVITE_REQUIRED' | 'INVITE_TEST' | 'INVITE_INVALID' | 'INVITE_EMAIL_MISMATCH' | 'INVITE_USED';
+export type InviteProblem = 'CONSENT_REQUIRED' | 'INVITE_REQUIRED' | 'INVITE_TEST' | 'INVITE_INVALID' | 'INVITE_EMAIL_MISMATCH' | 'INVITE_USED' | 'INVITE_BIRTH_DATE';
 
 export const inviteMessage: Record<InviteProblem, string> = {
   CONSENT_REQUIRED: 'A parent or guardian needs to confirm before you can create your account. Open your application to send them the request.',
@@ -17,6 +17,7 @@ export const inviteMessage: Record<InviteProblem, string> = {
   INVITE_INVALID: 'This invitation link is not valid or has expired. Check the email we sent you, or contact us.',
   INVITE_EMAIL_MISMATCH: 'This invitation was sent to a different email address. Use the address we invited.',
   INVITE_USED: 'This invitation has already been used.',
+  INVITE_BIRTH_DATE: 'Your date of birth does not match the invitation. Contact the team if it needs correcting.',
 };
 
 export const isAccessInvitation = (
@@ -68,16 +69,20 @@ export const recordAccessAcceptance = async (
  * Returns the row, or the reason it cannot be used. `retryUserId` lets the person who already
  * used it for an unfinished sign-up (email not yet verified) pick up where they left off.
  */
-export const checkInvitation = async (token: string | undefined, email: string, retryUserId?: string) => {
+export const checkInvitation = async (token: string | undefined, email: string, retryUserId?: string, birthDate?: string | Date | null) => {
   if (!token) return { problem: 'INVITE_REQUIRED' as InviteProblem };
   const invite = await prisma.invitation.findUnique({ where: { token_hash: hashToken(token) } });
   if (!invite || invite.revoked_at || invite.expires_at <= new Date()) {
     return { problem: 'INVITE_INVALID' as InviteProblem };
   }
-  if (!(invite.source === 'application' && invite.role === 'member') && !isAccessInvitation(invite)) {
+  if (!(invite.role === 'member' && (invite.source === 'application' || invite.source === 'admin')) && !isAccessInvitation(invite)) {
     return { problem: 'INVITE_INVALID' as InviteProblem };
   }
   if (invite.source === 'admin' && invite.application_id) return { problem: 'INVITE_INVALID' as InviteProblem };
+  if (invite.source === 'admin' && invite.role === 'member') {
+    if (!invite.birth_date || needsGuardian(invite.birth_date)) return { problem: 'CONSENT_REQUIRED' as InviteProblem };
+    if (birthDate && new Date(birthDate).toISOString().slice(0, 10) !== invite.birth_date.toISOString().slice(0, 10)) return { problem: 'INVITE_BIRTH_DATE' as InviteProblem };
+  }
   if (invite.email.toLowerCase() !== email.toLowerCase()) return { problem: 'INVITE_EMAIL_MISMATCH' as InviteProblem };
   if (invite.used_at && invite.used_by !== retryUserId) return { problem: 'INVITE_USED' as InviteProblem };
   // Under the guardian age, the account stays locked until the guardian has confirmed.
