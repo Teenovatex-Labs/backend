@@ -66,7 +66,39 @@ export const decisionSchema = z.object({
   decision: z.enum(['accept', 'decline', 'waitlist', 'shortlist']),
   note: z.string().trim().max(4000).nullable().optional(),
   feedback: z.string().trim().max(2000).nullable().optional(),
-});
+  delivery: z.enum(['scheduled', 'now']).default('scheduled'),
+  email_subject: z.string().trim().min(1).max(200).optional(),
+  email_body: z.string().trim().min(1).max(4000).optional(),
+}).refine((v) => (v.email_subject === undefined) === (v.email_body === undefined), 'Include both email subject and body').refine((v) => v.decision !== 'shortlist' || v.delivery === 'scheduled', 'Shortlisting does not send a decision email');
+
+export const decisionEmailCopySchema = z.object({
+  subject: z.string().trim().min(1).max(200).optional(),
+  body: z.string().trim().min(1).max(4000).optional(),
+}).refine((v) => (v.subject === undefined) === (v.body === undefined), 'Include both email subject and body');
+
+export const decisionEmailPreviewSchema = z.object({
+  kind: z.enum(['accepted', 'declined', 'waitlisted']),
+  subject: z.string().trim().min(1).max(200).optional(),
+  body: z.string().trim().min(1).max(4000).optional(),
+}).refine((v) => (v.subject === undefined) === (v.body === undefined), 'Include both email subject and body');
+
+export const bulkEmailPreviewSchema = z.object({
+  kind: z.enum(['accepted', 'declined', 'waitlisted']),
+  first_name: z.string().trim().min(1).max(120).default('Innovator'),
+  subject: z.string().trim().min(1).max(200).optional(),
+  body: z.string().trim().min(1).max(4000).optional(),
+}).refine((v) => (v.subject === undefined) === (v.body === undefined), 'Include both email subject and body');
+
+export const sendDecisionsSchema = z.object({
+  window_id: z.string().uuid(),
+  ids: z.array(z.string().uuid()).min(1).max(400).optional(),
+  all: z.boolean().optional(),
+  templates: z.object({
+    accepted: z.object({ subject: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(4000) }).optional(),
+    declined: z.object({ subject: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(4000) }).optional(),
+    waitlisted: z.object({ subject: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(4000) }).optional(),
+  }).optional(),
+}).refine((v) => !!v.all !== !!v.ids, 'Choose selected IDs or all in this window');
 
 export const reverseSchema = z.object({
   decision: z.enum(['accept', 'decline', 'waitlist', 'shortlist']),
@@ -82,6 +114,8 @@ export const createTestCohortSchema = z.object({
 });
 
 export const releaseSchema = z.object({ allow_undecided: z.boolean().optional() });
+
+export const manualMemberInviteSchema = z.object({ email: z.string().trim().toLowerCase().email().max(200), birth_date: z.string().refine(isValidBirthDate, 'Enter a real date of birth') });
 
 export const guardianSchema = z.object({ parent_email: z.string().trim().toLowerCase().email().max(200) });
 
