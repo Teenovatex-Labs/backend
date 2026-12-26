@@ -8,10 +8,11 @@ const timezone = z.string().max(60).refine((tz) => { try { new Intl.DateTimeForm
 const question = z.object({
   id: z.string().regex(/^[\w-]{1,40}$/),
   label: z.string().trim().min(2, 'Every question needs a label').max(200),
-  type: z.enum(['text', 'select', 'checkbox']),
+  type: z.enum(['text', 'long', 'select', 'multi', 'checkbox', 'phone', 'link']),
+  hint: z.string().trim().max(200).optional(),
   required: z.boolean(),
-  options: z.array(z.string().trim().min(1).max(100)).max(20).optional(),
-}).refine((q) => q.type !== 'select' || (q.options?.length ?? 0) >= 2, 'A choice question needs at least two options');
+  options: z.array(z.string().trim().min(1).max(100).regex(/^[^\n]*$/)).max(20).optional(),
+}).refine((q) => (q.type !== 'select' && q.type !== 'multi') || (q.options?.length ?? 0) >= 2, 'A choice question needs at least two options');
 export type Question = z.infer<typeof question>;
 
 const eventFields = {
@@ -33,7 +34,7 @@ export const updateHostedEventSchema = z.object({
   registration_open: z.boolean(),
   approval_required: z.boolean(),
   waitlist_enabled: z.boolean(),
-  questions: z.array(question).max(20),
+  questions: z.array(question).max(30).refine((qs) => new Set(qs.map((q) => q.id)).size === qs.length, 'Two questions share an id'),
   auto_reminders: z.boolean(),
   sign_reminder_days: z.number().int().min(0).max(30),
   feedback_email: z.boolean(),
@@ -48,10 +49,11 @@ const guardianRule = (v: { is_minor: boolean; email: string; guardian_name?: str
   if (!v.guardian_name || !v.guardian_email) ctx.addIssue({ code: 'custom', message: 'Add a parent or guardian’s name and email' });
   else if (v.guardian_email === v.email) ctx.addIssue({ code: 'custom', message: 'Use your parent or guardian’s own email address, not yours' });
 };
+const answers = z.record(z.string().max(2000)).default({});
 const person = { full_name: personName, email, is_minor: z.boolean(), guardian_name: personName.optional(), guardian_email: email.optional() };
 export const registerSchema = z.object({
   ...person,
-  answers: z.record(z.string().max(1000)).default({}),
+  answers,
   show_name: z.boolean().default(false),
   // Honeypot: always empty for real people.
   website: z.string().max(200).optional(),
@@ -60,7 +62,7 @@ export const addGuestSchema = z.object({ ...person, status: z.enum(['approved', 
 export const editGuestSchema = z.object(person).superRefine(guardianRule);
 export const guestStatusSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(500), status: z.enum(['approved', 'declined', 'waitlisted', 'cancelled']) });
 
-export const replySchema = z.object({ going: z.boolean() });
+export const replySchema = z.object({ going: z.boolean(), answers });
 export const feedbackSchema = z.object({ rating: z.number().int().min(1).max(5), text: z.string().trim().max(2000).optional() });
 export const checkInSchema = z.object({ code: z.string().trim().max(300).optional(), guest_id: z.string().uuid().optional(), override: z.boolean().default(false) }).refine((v) => v.code || v.guest_id, 'Scan or choose a guest');
 export const organizerSchema = z.object({ email, role: z.enum(['cohost', 'checkin']), listed: z.boolean().default(false) });
@@ -75,6 +77,8 @@ export const campaignSchema = z.object({
   repeat_until: isoDate.optional(),
   // Sends one copy to whoever is writing it, and nothing else.
   test: z.boolean().optional(),
+  // Where the test goes; the writer's own address if empty.
+  test_to: email.optional(),
 });
 
 const unit = z.number().min(0).max(1);
@@ -102,3 +106,11 @@ export const signSchema = z.object({
   values: z.record(z.string().max(500)).default({}),
 });
 export const declineSchema = z.object({ reason: z.string().trim().max(500).optional() });
+
+export const messagePeopleSchema = z.object({
+  emails: z.array(email).max(2000).default([]),
+  subject: z.string().trim().min(3, 'Write a subject').max(150),
+  body: z.string().trim().min(5, 'Write a message').max(5000),
+  test_to: email.optional(),
+  test: z.boolean().default(false),
+}).refine((m) => m.test || m.emails.length > 0, 'Choose at least one person');

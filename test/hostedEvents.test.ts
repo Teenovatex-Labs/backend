@@ -237,7 +237,7 @@ describe('email', () => {
     const admin = await makeUser({ role: 'admin' });
     const old = await makeEvent({ starts_at: at(-500) });
     const next = await makeEvent();
-    const row = (n: string, came: boolean) => prisma.eventGuest.create({ data: { event_id: old.id, full_name: n, email: `${n}@example.com`, status: 'approved', code: n, checked_in_at: came ? at(-499) : null } });
+    const row = async (n: string, came: boolean) => prisma.eventPerson.create({ data: { email: `${n}@example.com`, full_name: n } }).then(() => prisma.eventGuest.create({ data: { event_id: old.id, full_name: n, email: `${n}@example.com`, status: 'approved', code: n, checked_in_at: came ? at(-499) : null } }));
     await Promise.all([row('came', true), row('noshow', false), row('quit', true)]);
     const stop = stopUrl('quit@example.com').split('/').at(-1)!;
     expect(stop).not.toContain('.');
@@ -277,5 +277,71 @@ describe('email', () => {
     expect((await mailTo('ada@example.com')).map((m) => m.subject).slice(1)).toEqual(['Updated: Build Day', 'Cancelled: Build Day']);
     expect((await mailTo('parent-ada@example.com')).map((m) => m.subject)).toEqual(['Cancelled: Build Day']);
     expect((await register(e.slug, adult('z'))).status).toBe(409);
+  });
+});
+
+describe('questions', () => {
+  const questions = [
+    { id: 'size', label: 'Size', type: 'select', required: true, options: ['S', 'M'] },
+    { id: 'days', label: 'Days', type: 'multi', required: false, options: ['Fri', 'Sat', 'Sun'] },
+    { id: 'tel', label: 'Phone', type: 'phone', required: false },
+    { id: 'site', label: 'Project', type: 'link', required: false },
+  ];
+
+  it('are set by the organizer and checked by kind', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent();
+    const save = (qs: unknown) => request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ questions: qs });
+    expect((await save([{ id: 'x', label: 'Pick', type: 'multi', required: false, options: ['Only one'] }])).status).toBe(400);
+    expect((await save([questions[0], questions[0]])).status).toBe(400);
+    expect((await save(questions)).status).toBe(200);
+    expect((await request(app).get(`${API}/${e.slug}`)).body.questions).toHaveLength(4);
+    const tryWith = (answers: object) => register(e.slug, adult('a', { answers }));
+    expect((await tryWith({})).body.code).toBe('ANSWER_REQUIRED');
+    for (const wrong of [{ days: 'Fri\nMon' }, { tel: 'call me' }, { site: 'javascript:alert(1)' }]) expect((await tryWith({ size: 'S', ...wrong })).body.code).toBe('ANSWER_INVALID');
+    expect((await tryWith({ size: 'S', days: 'Sat\nFri\nSat', tel: '+234 801 234 5678', site: 'github.com/ada' })).status).toBe(202);
+    expect((await guest('a@example.com')).answers).toEqual({ size: 'S', days: 'Sat\nFri', tel: '+234 801 234 5678', site: 'https://github.com/ada' });
+  });
+
+  it('are asked of invited guests when they accept', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent({ questions });
+    await request(app).post(`${API}/manage/${e.id}/guests`).set(admin.auth).send(adult('inv', { status: 'invited' }));
+    const link = `${API}/ticket/${makeToken('ticket', (await guest('inv@example.com')).id)}`;
+    expect((await request(app).get(link)).body.questions).toHaveLength(4);
+    expect((await request(app).post(`${link}/reply`).send({ going: true })).body.code).toBe('ANSWER_REQUIRED');
+    expect((await request(app).post(`${link}/reply`).send({ going: true, answers: { size: 'M' } })).body.status).toBe('approved');
+    expect((await guest('inv@example.com')).answers).toEqual({ size: 'M' });
+  });
+});
+
+describe('people', () => {
+  it('are kept after their event is deleted, and can be messaged unless they opted out', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const helper = await makeUser();
+    const e = await makeEvent();
+    await prisma.eventOrganizer.create({ data: { event_id: e.id, user_id: helper.user.id } });
+    for (const n of ['came', 'missed', 'quit']) await register(e.slug, adult(n));
+    await request(app).post(`${API}/manage/${e.id}/check-in`).set(admin.auth).send({ guest_id: (await guest('came@example.com')).id });
+    const list = async () => (await request(app).get(`${API}/manage/people`).set(admin.auth)).body.people as { email: string; visits: number; events: number }[];
+    const one = async (n: string) => (await list()).find((p) => p.email === `${n}@example.com`);
+    expect(await one('came')).toMatchObject({ visits: 1, events: 1 });
+    expect((await request(app).delete(`${API}/manage/${e.id}`).set(admin.auth)).status).toBe(200);
+    expect((await request(app).get(`${API}/${e.slug}`)).status).toBe(404);
+    expect(await one('came')).toMatchObject({ visits: 1, events: 1 });
+    expect(await one('missed')).toMatchObject({ visits: 0 });
+
+    await prisma.eventOptOut.create({ data: { email: 'quit@example.com' } });
+    const say = (b: object) => request(app).post(`${API}/manage/people/message`).set(admin.auth).send({ subject: 'Hi {name}', body: 'Come again soon', ...b });
+    expect((await say({ emails: ['came@example.com', 'quit@example.com', 'stranger@example.com'] })).body).toMatchObject({ sent: 1, skipped: 2 });
+    const [mail] = await prisma.eventMail.findMany({ where: { event_id: null } });
+    expect(mail).toMatchObject({ to: 'came@example.com', subject: 'Hi Guest' });
+    expect(mail!.html).toContain('/stop/');
+    expect((await say({ test: true, test_to: 'someone@example.com' })).body.to).toBe('someone@example.com');
+
+    // An event organizer has no business with people from other events.
+    expect((await request(app).get(`${API}/manage/people`).set(helper.auth)).status).toBe(403);
+    expect((await request(app).delete(`${API}/manage/people/came@example.com`).set(admin.auth)).status).toBe(200);
+    expect(await one('came')).toBeUndefined();
   });
 });

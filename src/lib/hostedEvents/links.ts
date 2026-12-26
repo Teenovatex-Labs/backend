@@ -26,6 +26,7 @@ export const eventPageUrl = (slug: string) => `${config.eventsUrl}/${slug}`;
 
 // The address itself is the id here, so it is encoded to survive in a path (and to contain no dot).
 export const stopUrl = (email: string) => `${config.eventsUrl}/stop/${makeToken('stop', Buffer.from(email).toString('hex'))}`;
+export const stopFooter = (email: string) => `You are getting this because you signed up for one of our events. Don't want these? Unsubscribe: ${stopUrl(email)}`;
 export const readStop = (token: string) => Buffer.from(readToken('stop', token), 'hex').toString();
 
 // No 0/O/1/I/L, so a code can be read out at the door when a camera will not cooperate.

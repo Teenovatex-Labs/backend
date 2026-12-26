@@ -6,7 +6,8 @@ import { announceStatus, isOver, landingStatus, lockEvent, promoteWaitlist, stat
 import { makeToken, newGuestCode, readStop, readToken } from '../../lib/hostedEvents/links.js';
 import { queueMail } from '../../lib/hostedEvents/mail.js';
 import type { AuthRequest } from '../../middleware/auth.js';
-import type { Question } from '../../schemas/hostedEvents.js';
+import { cleanAnswers } from '../../lib/hostedEvents/questions.js';
+import { rememberPerson } from '../../lib/hostedEvents/people.js';
 
 const publicShape = (e: HostedEvent, going: number, showPlace = false) => ({
   slug: e.slug, title: e.title, description: e.description, starts_at: e.starts_at, ends_at: e.ends_at, timezone: e.timezone,
@@ -49,21 +50,6 @@ export const showPublic = async (req: Request, res: Response): Promise<void> => 
   res.json({ ...publicShape(e, await going(e.id)), ...(await crowd(e)), questions: e.questions, hosts: hosts.map((h) => ({ name: h.user.full_name, avatar_url: h.user.avatar_url })) });
 };
 
-/** Keeps only answers to questions that exist, and insists on the required ones. */
-const cleanAnswers = (questions: Question[], answers: Record<string, string>) => {
-  const out: Record<string, string> = {};
-  for (const q of questions) {
-    const a = (answers[q.id] ?? '').trim();
-    if (!a || (q.type === 'checkbox' && a !== 'true')) {
-      if (q.required) throw new HttpError(400, 'ANSWER_REQUIRED', `Please answer: ${q.label}`);
-      continue;
-    }
-    if (q.type === 'select' && !q.options?.includes(a)) throw new HttpError(400, 'ANSWER_INVALID', `Choose one of the options for: ${q.label}`);
-    out[q.id] = a;
-  }
-  return out;
-};
-
 type RegisterBody = { full_name: string; email: string; is_minor: boolean; guardian_name?: string; guardian_email?: string; answers: Record<string, string>; show_name: boolean; website?: string };
 
 /**
@@ -75,7 +61,7 @@ export const register = async (req: AuthRequest, res: Response): Promise<void> =
   const e = await bySlug(String(req.params.slug));
   if (!e.registration_open || e.status !== 'published') throw new HttpError(409, 'REGISTRATION_CLOSED', 'Registration is closed.');
   if (isOver(e)) throw new HttpError(409, 'EVENT_OVER', 'This event has already happened.');
-  const answers = cleanAnswers(e.questions as unknown as Question[], b.answers);
+  const answers = cleanAnswers(e.questions, b.answers);
   if (b.website) { res.status(202).json({ status: 'pending' }); return; }
 
   const result = await prisma.$transaction(async (tx) => {
@@ -89,6 +75,7 @@ export const register = async (req: AuthRequest, res: Response): Promise<void> =
     const guest = existing
       ? await tx.eventGuest.update({ where: { id: existing.id }, data })
       : await tx.eventGuest.create({ data: { ...data, event_id: e.id, email: b.email, code: newGuestCode() } });
+    await rememberPerson(guest, tx);
     return { status, guest };
   });
 
@@ -110,6 +97,8 @@ export const showTicket = async (req: Request, res: Response): Promise<void> => 
   const approved = g.status === 'approved';
   res.json({
     event: publicShape(g.event, await going(g.event_id), approved),
+    // Someone who was invited answers the same questions as everyone else, when they accept.
+    questions: g.status === 'invited' ? g.event.questions : [],
     guest: { full_name: g.full_name, status: g.status, code: approved ? g.code : null, checked_in_at: g.checked_in_at, feedback_rating: g.feedback_rating },
     documents: approved
       ? g.signatures.filter((s) => s.status !== 'voided').map((s) => ({ title: s.document.title, required: s.document.required, status: s.status, by_guardian: s.signer_email !== g.email, signer_name: s.signer_name, sign_token: s.signer_email === g.email ? makeToken('sign', s.id) : null }))
@@ -120,9 +109,10 @@ export const showTicket = async (req: Request, res: Response): Promise<void> => 
 /** Accept or turn down an invitation, or give up a place. */
 export const replyTicket = async (req: Request, res: Response): Promise<void> => {
   const g = await byTicket(String(req.params.token));
-  const { going: yes } = req.body as { going: boolean };
+  const { going: yes, answers: raw } = req.body as { going: boolean; answers: Record<string, string> };
   const e = g.event;
   if (isOver(e) || e.status !== 'published') throw new HttpError(409, 'EVENT_OVER', 'This event is no longer open.');
+  const answers = yes && g.status === 'invited' ? cleanAnswers(e.questions, raw) : {};
   const { changed, promoted } = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
     const now = await tx.eventGuest.findUniqueOrThrow({ where: { id: g.id } });
@@ -131,7 +121,7 @@ export const replyTicket = async (req: Request, res: Response): Promise<void> =>
       // An invitation skips approval, but not a full room.
       const landing = await landingStatus(tx, { ...e, approval_required: false });
       if (!landing) throw new HttpError(409, 'EVENT_FULL', 'This event is full.');
-      return { changed: await tx.eventGuest.update({ where: { id: g.id }, data: { status: landing } }), promoted: [] as EventGuest[] };
+      return { changed: await tx.eventGuest.update({ where: { id: g.id }, data: { status: landing, answers } }), promoted: [] as EventGuest[] };
     }
     if (now.checked_in_at) throw new HttpError(409, 'ALREADY_IN', 'You are already checked in.');
     if (now.status === 'cancelled' || now.status === 'declined') return { changed: null, promoted: [] as EventGuest[] };

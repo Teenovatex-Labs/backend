@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import * as m from '../controllers/hostedEvents/manage.js';
+import * as people from '../controllers/hostedEvents/people.js';
 import * as p from '../controllers/hostedEvents/public.js';
 import * as s from '../controllers/hostedEvents/signing.js';
 import { optionalAuth, requireAuth, requirePermission } from '../middleware/auth.js';
@@ -16,6 +17,12 @@ const host = m.eventAccess('cohost');
 router.use('/manage', requireAuth);
 router.get('/manage', m.listManaged);
 router.post('/manage', requirePermission('events.manage'), writeLimiter, validate(schema.createHostedEventSchema), m.createHosted);
+// Everyone who has ever signed up. Staff only: it spans events an organizer may have no part in.
+const staff = requirePermission('events.manage');
+router.get('/manage/people', staff, people.showPeople);
+router.post('/manage/people/message', staff, writeLimiter, validate(schema.messagePeopleSchema), people.messagePeople);
+router.delete('/manage/people/:email', staff, people.forgetPerson);
+
 router.get('/manage/:id', door, m.showManaged);
 router.patch('/manage/:id', host, validate(schema.updateHostedEventSchema), m.updateHosted);
 router.delete('/manage/:id', m.eventAccess('staff'), m.deleteHosted);

@@ -22,7 +22,7 @@ ${o.cta ? `<p style="margin:28px 0 0;"><a href="${escapeHtml(o.cta.href)}" style
 <p style="margin:40px 0 0;padding-top:16px;border-top:1px solid #d9d6c9;font-size:12px;line-height:1.6;color:#5c6055;">${escapeHtml(o.footer ?? 'You are getting this because of an event you are part of at TeenovateX Labs.')}</p>
 </td></tr></table></td></tr></table></body></html>`;
 
-export type Mail = { event_id: string; to: string; subject: string; html: string; dedupe_key: string; campaign_id?: string };
+export type Mail = { event_id: string | null; to: string; subject: string; html: string; dedupe_key: string; campaign_id?: string };
 
 /** Adds emails to the queue. Anything already queued under the same key is skipped. */
 export const queueMail = async (mail: Mail[]): Promise<number> => {

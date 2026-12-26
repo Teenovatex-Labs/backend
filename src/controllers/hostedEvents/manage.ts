@@ -5,7 +5,7 @@ import { prisma } from '../../db.js';
 import { audit } from '../../lib/audit.js';
 import { HttpError } from '../../lib/errors.js';
 import { announceStatus, firstName, isOver, lockEvent, promoteWaitlist, signRequestMail, signerOf, sendDocuments, statusMail } from '../../lib/hostedEvents/guests.js';
-import { makeToken, manageUrl, newGuestCode, ticketUrl } from '../../lib/hostedEvents/links.js';
+import { eventPageUrl, makeToken, manageUrl, newGuestCode, ticketUrl } from '../../lib/hostedEvents/links.js';
 import { drainMail, eventWhen, queueMail, renderEventEmail } from '../../lib/hostedEvents/mail.js';
 import { inspectPdf, sha256, type DocField } from '../../lib/hostedEvents/pdf.js';
 import { can } from '../../lib/permissions.js';
@@ -15,6 +15,7 @@ import { AUDIENCES } from '../../schemas/hostedEvents.js';
 import type { AuthRequest } from '../../middleware/auth.js';
 import { uploadToCloudinary } from '../../middleware/upload.js';
 import { cleanImage } from '../../lib/attachments.js';
+import { rememberPerson } from '../../lib/hostedEvents/people.js';
 import { audienceOf, fillEmail, runCampaigns } from '../../jobs/eventMail.js';
 import { sendPdf } from './signing.js';
 
@@ -141,7 +142,12 @@ export const duplicateHosted = async (req: EventRequest, res: Response): Promise
 export const deleteHosted = async (req: EventRequest, res: Response): Promise<void> => {
   const e = req.event!;
   await assertNotOutranked(req.userId!, e.created_by);
-  await prisma.hostedEvent.delete({ where: { id: e.id } });
+  await prisma.$transaction(async (tx) => {
+    // The guest list goes with the event, so who turned up is counted onto the people themselves first.
+    const came = await tx.eventGuest.findMany({ where: { event_id: e.id, checked_in_at: { not: null } }, select: { email: true } });
+    await tx.eventPerson.updateMany({ where: { email: { in: came.map((g) => g.email) } }, data: { past_visits: { increment: 1 } } });
+    await tx.hostedEvent.delete({ where: { id: e.id } });
+  });
   await audit(req.userId!, 'hosted_event.delete', target(e), { title: e.title });
   res.json({ ok: true });
 };
@@ -197,6 +203,7 @@ export const addGuest = async (req: EventRequest, res: Response): Promise<void> 
   const guest = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
     if (await tx.eventGuest.findUnique({ where: { event_id_email: { event_id: e.id, email: b.email } } })) throw new HttpError(409, 'ALREADY_LISTED', 'Someone with that email is already on the list.');
+    await rememberPerson({ ...b, guardian_name: b.guardian_name ?? null, guardian_email: b.guardian_email ?? null }, tx);
     return tx.eventGuest.create({ data: { event_id: e.id, full_name: b.full_name, email: b.email, is_minor: b.is_minor, guardian_name: b.is_minor ? b.guardian_name! : null, guardian_email: b.is_minor ? b.guardian_email! : null, status: b.status, code: newGuestCode() } });
   });
   await announceStatus(e, [guest]);
@@ -216,6 +223,9 @@ export const editGuest = async (req: EventRequest, res: Response): Promise<void>
   const clash = await prisma.eventGuest.findFirst({ where: { event_id: e.id, email: b.email, id: { not: before.id } }, select: { id: true } });
   if (clash) throw new HttpError(409, 'ALREADY_LISTED', 'Someone with that email is already on the list.');
   const g = await prisma.eventGuest.update({ where: { id: before.id }, data: { full_name: b.full_name, email: b.email, is_minor: b.is_minor, guardian_name: b.is_minor ? b.guardian_name! : null, guardian_email: b.is_minor ? b.guardian_email! : null } });
+  await rememberPerson(g);
+  // A corrected address replaces the wrong one, unless another event still uses it.
+  if (g.email !== before.email && !(await prisma.eventGuest.count({ where: { email: before.email } }))) await prisma.eventPerson.deleteMany({ where: { email: before.email, past_visits: 0 } });
   const open = await prisma.eventSignature.findMany({ where: { guest_id: g.id, status: { in: ['sent', 'viewed', 'declined'] } }, omit: { signed_file: true }, include: { document: { omit: { file: true } } } });
   for (const s of open) {
     const signer = signerOf(s.document, g);
@@ -298,11 +308,14 @@ export const listCampaigns = async (req: EventRequest, res: Response): Promise<v
 
 export const createCampaign = async (req: EventRequest, res: Response): Promise<void> => {
   const e = req.event!;
-  const b = req.body as { audience: string; subject: string; body: string; send_at?: string; repeat_days?: number; repeat_until?: string; test?: boolean };
+  const b = req.body as { audience: string; subject: string; body: string; send_at?: string; repeat_days?: number; repeat_until?: string; test?: boolean; test_to?: string };
   if (b.test) {
     const me = await prisma.user.findUniqueOrThrow({ where: { id: req.userId }, select: { email: true, full_name: true } });
-    await queueMail([{ event_id: e.id, to: me.email, subject: `[Test] ${fillEmail(b.subject, e, me.full_name)}`, html: renderEventEmail({ heading: fillEmail(b.subject, e, me.full_name), body: fillEmail(b.body, e, me.full_name) }), dedupe_key: `test:${req.userId}:${Date.now()}` }]);
-    res.status(201).json({ test: true, to: me.email });
+    const to = b.test_to ?? me.email;
+    // Built like the real one, button included, but the button only opens the event page.
+    await queueMail([{ event_id: e.id, to, subject: `[Test] ${fillEmail(b.subject, e, me.full_name)}`, html: renderEventEmail({ heading: fillEmail(b.subject, e, me.full_name), body: fillEmail(b.body, e, me.full_name), cta: { label: 'See the event', href: eventPageUrl(e.slug) }, footer: `This is a test sent by ${me.full_name}. Nobody else has received it.` }), dedupe_key: `test:${req.userId}:${Date.now()}` }]);
+    await audit(req.userId!, 'hosted_event.email_test', target(e), { to });
+    res.status(201).json({ test: true, to });
     return;
   }
   if (e.status !== 'published') throw new HttpError(409, 'NOT_PUBLISHED', 'Publish the event first, so the links in the email work.');

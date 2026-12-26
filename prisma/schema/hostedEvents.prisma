@@ -220,7 +220,8 @@ model EventCampaign {
 // Every event email waits here, so a daily sending limit delays mail instead of losing it.
 model EventMail {
   id          String          @id @default(uuid())
-  event_id    String
+  // Empty for a message to people that is not about one event.
+  event_id    String?
   campaign_id String?
   to          String
   subject     String
@@ -233,11 +234,29 @@ model EventMail {
   sent_at     DateTime?
   created_at  DateTime        @default(now())
 
-  event    HostedEvent    @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event    HostedEvent?   @relation(fields: [event_id], references: [id], onDelete: Cascade)
   campaign EventCampaign? @relation(fields: [campaign_id], references: [id], onDelete: SetNull)
 
   @@index([status, created_at])
   @@map("event_mail")
+}
+
+// Everyone who has registered for or been added to an event, kept after the event itself is deleted, so past guests
+// can be invited again. Deleting a person here is how they are forgotten.
+model EventPerson {
+  // Always stored lowercase.
+  email          String   @id
+  full_name      String
+  is_minor       Boolean  @default(false)
+  guardian_name  String?
+  guardian_email String?
+  // Check-ins at events that have since been deleted; the rest are counted from the guest lists.
+  past_visits    Int      @default(0)
+  first_seen     DateTime @default(now())
+  last_seen      DateTime @default(now())
+
+  @@index([last_seen])
+  @@map("event_people")
 }
 
 // People who asked not to hear about future events. Emails about an event they are going to still reach them.

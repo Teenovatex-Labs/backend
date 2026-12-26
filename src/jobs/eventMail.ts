@@ -1,7 +1,8 @@
 import type { EventCampaign, HostedEvent, Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { firstName, signRequestMail } from '../lib/hostedEvents/guests.js';
-import { eventPageUrl, manageUrl, signUrl, stopUrl, ticketUrl } from '../lib/hostedEvents/links.js';
+import { eventPageUrl, manageUrl, signUrl, stopFooter, ticketUrl } from '../lib/hostedEvents/links.js';
+import { listPeople } from '../lib/hostedEvents/people.js';
 import { drainMail, eventWhen, queueMail, renderEventEmail, type Mail } from '../lib/hostedEvents/mail.js';
 
 const HOUR = 3_600_000;
@@ -22,13 +23,10 @@ export const audienceOf = async (e: HostedEvent, audience: string): Promise<Pers
   }
   if (audience === 'past') {
     // Everyone who actually turned up to an earlier event, once each, unless they opted out or are already on this list.
-    const [came, out, listed] = await Promise.all([
-      prisma.eventGuest.findMany({ where: { event_id: { not: e.id }, checked_in_at: { not: null } }, orderBy: { checked_in_at: 'desc' }, distinct: ['email'], select: { email: true, full_name: true } }),
-      prisma.eventOptOut.findMany({ select: { email: true } }),
-      prisma.eventGuest.findMany({ where: { event_id: e.id }, select: { email: true } }),
-    ]);
-    const skip = new Set([...out, ...listed].map((x) => x.email));
-    return came.filter((g) => !skip.has(g.email)).map((g) => ({ email: g.email, name: g.full_name, cta: { label: 'See the event', href: eventPageUrl(e.slug) }, footer: `You are getting this because you came to one of our events. Don't want these? Unsubscribe: ${stopUrl(g.email)}` }));
+    const [people, listed] = await Promise.all([listPeople(e.id), prisma.eventGuest.findMany({ where: { event_id: e.id }, select: { email: true } })]);
+    const skip = new Set(listed.map((x) => x.email));
+    const came = people.filter((p) => p.visits > 0 && !p.opted_out);
+    return came.filter((g) => !skip.has(g.email)).map((g) => ({ email: g.email, name: g.full_name, cta: { label: 'See the event', href: eventPageUrl(e.slug) }, footer: stopFooter(g.email) }));
   }
   const where: Prisma.EventGuestWhereInput = audience === 'all' ? { status: { in: ['approved', 'pending', 'waitlisted', 'invited'] } }
     : audience === 'guardians' ? { status: 'approved', is_minor: true, guardian_email: { not: null } }
