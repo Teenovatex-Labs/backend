@@ -88,12 +88,15 @@ model ApplicationWindow {
   test_key             String?      @unique
   created_at           DateTime     @default(now())
   updated_at           DateTime     @updatedAt
+  // Hidden from new applications, but kept with applicant history and invitations.
+  archived_at          DateTime?
 
   applications Application[]
   reminders    ApplicationReminder[]
 
   @@index([opens_at])
   @@index([is_test])
+  @@index([archived_at])
   @@map("application_windows")
 }
 
@@ -148,6 +151,8 @@ model Application {
   waitlist_offer_expires_at DateTime?
   waitlist_offer_response   String?
   decision_note             String?
+  decision_email_subject    String?
+  decision_email_body       String?
   decline_feedback          String?
   withdrawn_at              DateTime?
   // AI summary for reviewers. Advisory only.
@@ -303,6 +308,7 @@ model Invitation {
   id             String       @id @default(uuid())
   token_hash     String       @unique
   email          String
+  birth_date     DateTime?     @db.Date
   role           InviteRole   @default(member)
   source         InviteSource
   application_id String?
