@@ -58,6 +58,8 @@ model User {
 
   projects          Project[]
   rsvps             EventRsvp[]
+  event_organizing  EventOrganizer[]
+  event_guest_of    EventGuest[]
   posts             Post[]
   lab_memberships   LabMember[]
   lab_requests      LabJoinRequest[]

@@ -14,6 +14,8 @@ import usersRouter from './routes/users.js';
 import projectsRouter from './routes/projects.js';
 import votesRouter from './routes/votes.js';
 import eventsRouter from './routes/events.js';
+import hostedEventsRouter from './routes/hostedEvents.js';
+import { startEventMail } from './jobs/eventMail.js';
 import learnRouter from './routes/learn.js';
 import { blocksRouter, reportsRouter } from './routes/safety.js';
 import adminRouter from './routes/admin.js';
@@ -63,9 +65,10 @@ app.use(helmet());
 
 // Only the origins listed in FRONTEND_URL may call the API from a browser. There is
 // deliberately no wildcard fallback: a missing list fails at startup in production.
+const eventsOrigin = new URL(config.eventsUrl).origin;
 app.use(
   cors({
-    origin: config.allowedOrigins,
+    origin: (origin, done) => done(null, !!origin && (config.allowedOrigins.includes(origin) || origin === eventsOrigin)),
     credentials: true,
   })
 );
@@ -83,6 +86,7 @@ app.use(`${v1}/projects`, projectsRouter);
 app.use(`${v1}/projects`, labsDeepRouter);
 app.use(`${v1}/votes`, votesRouter);
 app.use(`${v1}/events`, eventsRouter);
+app.use(`${v1}/hosted-events`, hostedEventsRouter);
 app.use(`${v1}/learn`, learnRouter);
 app.use(`${v1}/reports`, reportsRouter);
 app.use(`${v1}/blocks`, blocksRouter);
@@ -146,6 +150,7 @@ if (config.env !== 'test') {
   app.listen(config.port, () => console.log(`Server running on port http://localhost:${config.port}`));
   startReminders();
   startRetention();
+  startEventMail();
   startApplicationReminders();
 }
 
