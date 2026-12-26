@@ -43,6 +43,7 @@ jobs:
           command_timeout: 10m
           script: |
             set -e
+            sudo /usr/local/sbin/teenovatex-backup
             cd /home/ubuntu/teenovatex/backend
             git pull --ff-only origin main
             bash ops/deploy.sh
