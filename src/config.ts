@@ -35,6 +35,8 @@ const buildSchema = (isProduction: boolean) => {
       APP_URL: z.string().default('https://app.teenovatex.org'),
       // The event platform. Links in event emails start here, and its origin may always call the API.
       EVENTS_URL: z.string().url().default('https://events.teenovatex.org'),
+      // This API's own public address, for the QR picture and calendar file linked from emails.
+      API_URL: z.string().url().default('https://api.teenovatex.org'),
       // Organizers run events from the admin console.
       ADMIN_URL: z.string().url().default('https://admin.teenovatex.org'),
       // Event emails go through this Gmail account when both are set, otherwise through Resend.
@@ -119,6 +121,7 @@ export const parseConfig = (env: NodeJS.ProcessEnv) => {
     siteUrl: c.SITE_URL,
     appUrl: c.APP_URL,
     eventsUrl: c.EVENTS_URL.replace(/\/$/, ''),
+    apiUrl: c.API_URL.replace(/\/$/, ''),
     adminUrl: c.ADMIN_URL.replace(/\/$/, ''),
     eventMail: { gmailUser: c.GMAIL_USER, gmailPassword: c.GMAIL_APP_PASSWORD?.replace(/\s/g, ''), dailyLimit: c.EVENT_EMAIL_DAILY_LIMIT },
     googleClientId: c.GOOGLE_CLIENT_ID,

@@ -20,6 +20,8 @@ export const readToken = (kind: Kind, token: string): string => {
 };
 
 export const ticketUrl = (guestId: string) => `${config.eventsUrl}/ticket/${makeToken('ticket', guestId)}`;
+/** The QR code as a picture, and the event as a calendar file, for showing and linking inside emails. */
+export const ticketFileUrl = (guestId: string, file: 'qr.png' | 'event.ics') => `${config.apiUrl}/api/v1/hosted-events/ticket/${makeToken('ticket', guestId)}/${file}`;
 export const signUrl = (signatureId: string) => `${config.eventsUrl}/sign/${makeToken('sign', signatureId)}`;
 export const manageUrl = (eventId: string) => `${config.adminUrl}/admin/events/${eventId}`;
 export const eventPageUrl = (slug: string) => `${config.eventsUrl}/${slug}`;

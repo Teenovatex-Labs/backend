@@ -1,9 +1,11 @@
 import type { Request, Response } from 'express';
+import QRCode from 'qrcode';
 import type { EventGuest, HostedEvent } from '@prisma/client';
 import { prisma } from '../../db.js';
 import { HttpError } from '../../lib/errors.js';
 import { announceStatus, isOver, landingStatus, lockEvent, promoteWaitlist, statusMail } from '../../lib/hostedEvents/guests.js';
-import { makeToken, newGuestCode, readStop, readToken } from '../../lib/hostedEvents/links.js';
+import { calendarFile } from '../../lib/hostedEvents/calendar.js';
+import { eventPageUrl, makeToken, newGuestCode, readStop, readToken, ticketUrl } from '../../lib/hostedEvents/links.js';
 import { queueMail } from '../../lib/hostedEvents/mail.js';
 import type { AuthRequest } from '../../middleware/auth.js';
 import { cleanAnswers } from '../../lib/hostedEvents/questions.js';
@@ -104,6 +106,28 @@ export const showTicket = async (req: Request, res: Response): Promise<void> => 
       ? g.signatures.filter((s) => s.status !== 'voided').map((s) => ({ title: s.document.title, required: s.document.required, status: s.status, by_guardian: s.signer_email !== g.email, signer_name: s.signer_name, sign_token: s.signer_email === g.email ? makeToken('sign', s.id) : null }))
       : [],
   });
+};
+
+/** The QR code as a picture, so it can sit inside an email. Stops working if the place is given up. */
+export const ticketQr = async (req: Request, res: Response): Promise<void> => {
+  const g = await byTicket(String(req.params.token));
+  if (g.status !== 'approved') throw new HttpError(404, 'NOT_FOUND', 'This ticket is not active.');
+  // Mail apps show this from their own address, which the default header would block.
+  res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=300', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+  res.send(await QRCode.toBuffer(g.code, { width: 600, margin: 2, errorCorrectionLevel: 'M' }));
+};
+
+const sendCalendar = (res: Response, e: HostedEvent, place: string | null, details: string) => {
+  res.set({ 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="${e.slug}.ics"`, 'Cache-Control': 'no-store' });
+  res.send(calendarFile(e, place, details));
+};
+export const ticketCalendar = async (req: Request, res: Response): Promise<void> => {
+  const g = await byTicket(String(req.params.token));
+  sendCalendar(res, g.event, g.status === 'approved' || !g.event.hide_location ? g.event.location : null, `Your ticket: ${ticketUrl(g.id)}`);
+};
+export const publicCalendar = async (req: Request, res: Response): Promise<void> => {
+  const e = await bySlug(String(req.params.slug));
+  sendCalendar(res, e, e.hide_location ? null : e.location, eventPageUrl(e.slug));
 };
 
 /** Accept or turn down an invitation, or give up a place. */

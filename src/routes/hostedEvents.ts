@@ -64,6 +64,8 @@ router.post('/manage/:id/signatures/:signatureId/void', host, m.voidSignature);
 router.use(['/ticket/:token', '/sign/:token', '/stop/:token'], eventLinkLimiter);
 router.post('/stop/:token', p.stopEmails);
 router.get('/ticket/:token', p.showTicket);
+router.get('/ticket/:token/qr.png', p.ticketQr);
+router.get('/ticket/:token/event.ics', p.ticketCalendar);
 router.post('/ticket/:token/reply', validate(schema.replySchema), p.replyTicket);
 router.post('/ticket/:token/feedback', validate(schema.feedbackSchema), p.leaveFeedback);
 router.get('/sign/:token', s.showSigning);
@@ -73,6 +75,7 @@ router.post('/sign/:token/decline', validate(schema.declineSchema), s.declineSig
 
 router.get('/', p.listPublic);
 router.get('/:slug', p.showPublic);
+router.get('/:slug/event.ics', p.publicCalendar);
 router.post('/:slug/register', eventRegisterLimiter, optionalAuth, validate(schema.registerSchema), p.register);
 
 export default router;

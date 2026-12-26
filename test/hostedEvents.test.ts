@@ -136,6 +136,31 @@ describe('registration', () => {
   });
 });
 
+describe('tickets in email', () => {
+  it('carry a working QR code and calendar links, and stop when the place is given up', async () => {
+    const e = await makeEvent({ title: 'Build, Day; one' });
+    await register(e.slug, adult('a'));
+    const g = await guest('a@example.com');
+    const html = (await mailTo('a@example.com'))[0]!.html;
+    const link = `${API}/ticket/${makeToken('ticket', g.id)}`;
+    expect(html).toContain(`${link}/qr.png`);
+    expect(html).toContain(g.code);
+    expect(html).toContain('calendar.google.com');
+    const qr = await request(app).get(`${link}/qr.png`);
+    expect(qr.headers).toMatchObject({ 'content-type': 'image/png', 'cross-origin-resource-policy': 'cross-origin' });
+    expect((await sharp(qr.body as Buffer).metadata()).width).toBe(600);
+    const mine = await request(app).get(`${link}/event.ics`);
+    expect(mine.text).toContain('SUMMARY:Build\\, Day\\; one');
+    expect(mine.text).toContain('LOCATION:12 Secret Road');
+    expect(mine.text.split('\r\n').every((l) => Buffer.byteLength(l) <= 75)).toBe(true);
+    // The public file must not give away a hidden address.
+    expect((await request(app).get(`${API}/${e.slug}/event.ics`)).text).not.toContain('Secret');
+    await request(app).post(`${link}/reply`).send({ going: false });
+    expect((await request(app).get(`${link}/qr.png`)).status).toBe(404);
+    expect((await mailTo('a@example.com')).at(-1)!.html).not.toContain('qr.png');
+  });
+});
+
 describe('documents', () => {
   it('sends to the parent, seals a signed PDF, and only then lets the guest straight in', async () => {
     const admin = await makeUser({ role: 'admin' });

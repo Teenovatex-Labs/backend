@@ -1,6 +1,6 @@
 import type { EventCampaign, HostedEvent, Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
-import { firstName, signRequestMail } from '../lib/hostedEvents/guests.js';
+import { firstName, signRequestMail, ticketParts } from '../lib/hostedEvents/guests.js';
 import { eventPageUrl, manageUrl, signUrl, stopFooter, ticketUrl } from '../lib/hostedEvents/links.js';
 import { listPeople } from '../lib/hostedEvents/people.js';
 import { drainMail, eventWhen, queueMail, renderEventEmail, type Mail } from '../lib/hostedEvents/mail.js';
@@ -74,7 +74,7 @@ export const runEventReminders = async (now = new Date()): Promise<number> => {
       const which = left <= HOUR ? '1h' : '24h';
       // Someone who got their ticket minutes ago does not need reminding about it.
       const guests = await prisma.eventGuest.findMany({ where: { event_id: e.id, status: 'approved', checked_in_at: null, updated_at: { lt: new Date(now.getTime() - HOUR) } } });
-      queued += await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: which === '1h' ? `Starting soon: ${e.title}` : `Coming up: ${e.title}`, dedupe_key: `remind:${which}:${g.id}:${e.starts_at.getTime()}`, html: renderEventEmail({ heading: which === '1h' ? 'Starting soon.' : 'See you soon.', body: `Hi ${firstName(g.full_name)},\n\n${e.title}\n${eventWhen(e)}${e.location ? `\n${e.location}` : ''}\n\nHave your ticket ready at the door.`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) } }) })));
+      queued += await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: which === '1h' ? `Starting soon: ${e.title}` : `Coming up: ${e.title}`, dedupe_key: `remind:${which}:${g.id}:${e.starts_at.getTime()}`, html: renderEventEmail({ heading: which === '1h' ? 'Starting soon.' : 'See you soon.', body: `Hi ${firstName(g.full_name)},\n\n${e.title}\n${eventWhen(e)}${e.location ? `\n${e.location}` : ''}\n\nShow this QR code at the door.`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) }, ...ticketParts(e, g) }) })));
     }
     if (e.sign_reminder_days > 0) {
       const wait = new Date(now.getTime() - e.sign_reminder_days * DAY);
