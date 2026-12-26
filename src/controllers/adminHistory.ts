@@ -45,6 +45,7 @@ export const listWindowHistory = async (req: AuthRequest, res: Response): Promis
       decisions_publish_at: w.decisions_publish_at.toISOString(),
       state: windowState(w),
       released: w.status === 'published',
+      archived_at: w.archived_at?.toISOString() ?? null,
       target_size: w.target_size,
       by_status: by,
       started: Object.values(by).reduce((a, b) => a + b, 0),
