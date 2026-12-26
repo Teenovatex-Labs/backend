@@ -22,6 +22,8 @@ Being an organizer does not change a member's account role. People with no part 
 - Only "under 18 or not" is stored, never a date of birth. A minor needs a parent or guardian, who signs for them.
 - Registering an address that is already listed gives the same answer as a new one.
 - Sending a document freezes it. Guests confirmed later receive it automatically. The signed PDF ends with a certificate page (who, when, IP address, browser, hash of the original).
+- Questions are set per event (`questions`): text, long, select, multi, checkbox, phone or link. Several choices are stored one per line. Invited guests answer when they accept.
+- `GET /manage/people` lists everyone who has ever registered (staff only). They are kept when an event is deleted; `DELETE /manage/people/:email` forgets someone.
 - Files are kept in PostgreSQL, so they are covered by the nightly backup.
 - Correcting a parent's email re-sends unsigned forms and disables the old link.
 - All email goes through the `event_mail` queue, at most `EVENT_EMAIL_DAILY_LIMIT` in 24 hours.

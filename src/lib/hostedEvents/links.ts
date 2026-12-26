@@ -20,12 +20,15 @@ export const readToken = (kind: Kind, token: string): string => {
 };
 
 export const ticketUrl = (guestId: string) => `${config.eventsUrl}/ticket/${makeToken('ticket', guestId)}`;
+/** The QR code as a picture, and the event as a calendar file, for showing and linking inside emails. */
+export const ticketFileUrl = (guestId: string, file: 'qr.png' | 'event.ics') => `${config.apiUrl}/api/v1/hosted-events/ticket/${makeToken('ticket', guestId)}/${file}`;
 export const signUrl = (signatureId: string) => `${config.eventsUrl}/sign/${makeToken('sign', signatureId)}`;
 export const manageUrl = (eventId: string) => `${config.adminUrl}/admin/events/${eventId}`;
 export const eventPageUrl = (slug: string) => `${config.eventsUrl}/${slug}`;
 
 // The address itself is the id here, so it is encoded to survive in a path (and to contain no dot).
 export const stopUrl = (email: string) => `${config.eventsUrl}/stop/${makeToken('stop', Buffer.from(email).toString('hex'))}`;
+export const stopFooter = (email: string) => `You are getting this because you signed up for one of our events. Don't want these? Unsubscribe: ${stopUrl(email)}`;
 export const readStop = (token: string) => Buffer.from(readToken('stop', token), 'hex').toString();
 
 // No 0/O/1/I/L, so a code can be read out at the door when a camera will not cooperate.

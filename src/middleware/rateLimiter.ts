@@ -141,3 +141,10 @@ export const eventCheckInLimiter = limiter({
   keyGenerator: byUser,
   message: { error: 'Slow down a little and try again shortly', code: 'RATE_LIMITED' },
 });
+
+// A hall full of people opening their tickets, plus the phones at the door, can all arrive from one address.
+export const eventPlatformLimiter = limiter({
+  windowMs: 60_000,
+  max: 1000,
+  message: { error: 'Too many requests', code: 'RATE_LIMITED' },
+});

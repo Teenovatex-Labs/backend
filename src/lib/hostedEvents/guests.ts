@@ -1,7 +1,8 @@
 import type { EventGuest, EventGuestStatus, HostedEvent, Prisma } from '@prisma/client';
 import { prisma } from '../../db.js';
 import { eventWhen, queueMail, renderEventEmail, type Mail } from './mail.js';
-import { signUrl, ticketUrl } from './links.js';
+import { googleCalendarUrl } from './calendar.js';
+import { signUrl, ticketFileUrl, ticketUrl } from './links.js';
 
 export const firstName = (full: string) => full.trim().split(/\s+/)[0] ?? full;
 
@@ -29,7 +30,7 @@ export const promoteWaitlist = async (tx: Prisma.TransactionClient, e: HostedEve
 };
 
 const COPY: Record<EventGuestStatus, (e: HostedEvent) => { subject: string; heading: string; body: string; cta: string }> = {
-  approved: (e) => ({ subject: `You're in: ${e.title}`, heading: "You're in.", body: `${e.title}\n${eventWhen(e)}\n\nYour ticket has the QR code we scan at the door, and anything you still need to sign.`, cta: 'Open your ticket' }),
+  approved: (e) => ({ subject: `You're in: ${e.title}`, heading: "You're in.", body: `${e.title}\n${eventWhen(e)}\n\nShow this QR code at the door. Your ticket page has it too, with anything you still need to sign.`, cta: 'Open your ticket' }),
   pending: (e) => ({ subject: `We got your request: ${e.title}`, heading: 'Request received.', body: `The organizers of ${e.title} review every request. We'll email you as soon as they decide.`, cta: 'See your request' }),
   waitlisted: (e) => ({ subject: `You're on the waitlist: ${e.title}`, heading: "You're on the waitlist.", body: `${e.title} is full right now. If a place opens up it goes to the waitlist in order, and we'll email you.`, cta: 'See your place' }),
   invited: (e) => ({ subject: `You're invited: ${e.title}`, heading: "You're invited.", body: `${e.title}\n${eventWhen(e)}\n\nLet us know if you can make it.`, cta: 'Reply to the invitation' }),
@@ -37,9 +38,18 @@ const COPY: Record<EventGuestStatus, (e: HostedEvent) => { subject: string; head
   cancelled: (e) => ({ subject: `Your place is cancelled: ${e.title}`, heading: 'Your place is cancelled.', body: `You're no longer on the list for ${e.title}.`, cta: 'See details' }),
 };
 
-export const statusMail = (e: HostedEvent, g: Pick<EventGuest, 'id' | 'email' | 'full_name' | 'status'>, key = String(Date.now())): Mail => {
+/** The scannable ticket and calendar links, for any email to someone with a confirmed place. */
+export const ticketParts = (e: HostedEvent, g: Pick<EventGuest, 'id' | 'full_name' | 'code'>) => ({
+  ticket: { qr: ticketFileUrl(g.id, 'qr.png'), name: g.full_name, code: g.code },
+  links: [
+    { label: 'Add to Google Calendar', href: googleCalendarUrl(e, e.location, `Your ticket: ${ticketUrl(g.id)}`) },
+    { label: 'Add to Apple or Outlook', href: ticketFileUrl(g.id, 'event.ics') },
+  ],
+});
+
+export const statusMail = (e: HostedEvent, g: Pick<EventGuest, 'id' | 'email' | 'full_name' | 'status' | 'code'>, key = String(Date.now())): Mail => {
   const c = COPY[g.status](e);
-  return { event_id: e.id, to: g.email, subject: c.subject, html: renderEventEmail({ heading: c.heading, body: `Hi ${firstName(g.full_name)},\n\n${c.body}`, cta: { label: c.cta, href: ticketUrl(g.id) } }), dedupe_key: `status:${g.id}:${g.status}:${key}` };
+  return { event_id: e.id, to: g.email, subject: c.subject, html: renderEventEmail({ heading: c.heading, body: `Hi ${firstName(g.full_name)},\n\n${c.body}`, cta: { label: c.cta, href: ticketUrl(g.id) }, ...(g.status === 'approved' && ticketParts(e, g)) }), dedupe_key: `status:${g.id}:${g.status}:${key}` };
 };
 
 export const signRequestMail = (

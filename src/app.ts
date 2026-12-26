@@ -6,7 +6,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { config } from './config.js';
 import { prisma } from './db.js';
-import { globalLimiter } from './middleware/rateLimiter.js';
+import { eventPlatformLimiter, globalLimiter } from './middleware/rateLimiter.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 import authRouter from './routes/auth.js';
 import accessRouter from './routes/access.js';
@@ -75,7 +75,10 @@ app.use(
 
 // The largest legitimate JSON body is a project description; images go through multer.
 app.use(express.json({ limit: '100kb' }));
-app.use(globalLimiter);
+// Everyone at an event shares the venue's network, so the event platform has its own, roomier limit.
+const eventApi = '/api/v1/hosted-events';
+app.use(eventApi, eventPlatformLimiter);
+app.use((req, res, next) => (req.path.startsWith(`${eventApi}/`) || req.path === eventApi ? next() : globalLimiter(req, res, next)));
 
 const v1 = '/api/v1';
 app.use(`${v1}`, partnerManagementRouter);

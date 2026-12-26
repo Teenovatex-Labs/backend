@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import * as m from '../controllers/hostedEvents/manage.js';
+import * as people from '../controllers/hostedEvents/people.js';
 import * as p from '../controllers/hostedEvents/public.js';
 import * as s from '../controllers/hostedEvents/signing.js';
 import { optionalAuth, requireAuth, requirePermission } from '../middleware/auth.js';
@@ -16,6 +17,12 @@ const host = m.eventAccess('cohost');
 router.use('/manage', requireAuth);
 router.get('/manage', m.listManaged);
 router.post('/manage', requirePermission('events.manage'), writeLimiter, validate(schema.createHostedEventSchema), m.createHosted);
+// Everyone who has ever signed up. Staff only: it spans events an organizer may have no part in.
+const staff = requirePermission('events.manage');
+router.get('/manage/people', staff, people.showPeople);
+router.post('/manage/people/message', staff, writeLimiter, validate(schema.messagePeopleSchema), people.messagePeople);
+router.delete('/manage/people/:email', staff, people.forgetPerson);
+
 router.get('/manage/:id', door, m.showManaged);
 router.patch('/manage/:id', host, validate(schema.updateHostedEventSchema), m.updateHosted);
 router.delete('/manage/:id', m.eventAccess('staff'), m.deleteHosted);
@@ -57,6 +64,8 @@ router.post('/manage/:id/signatures/:signatureId/void', host, m.voidSignature);
 router.use(['/ticket/:token', '/sign/:token', '/stop/:token'], eventLinkLimiter);
 router.post('/stop/:token', p.stopEmails);
 router.get('/ticket/:token', p.showTicket);
+router.get('/ticket/:token/qr.png', p.ticketQr);
+router.get('/ticket/:token/event.ics', p.ticketCalendar);
 router.post('/ticket/:token/reply', validate(schema.replySchema), p.replyTicket);
 router.post('/ticket/:token/feedback', validate(schema.feedbackSchema), p.leaveFeedback);
 router.get('/sign/:token', s.showSigning);
@@ -66,6 +75,7 @@ router.post('/sign/:token/decline', validate(schema.declineSchema), s.declineSig
 
 router.get('/', p.listPublic);
 router.get('/:slug', p.showPublic);
+router.get('/:slug/event.ics', p.publicCalendar);
 router.post('/:slug/register', eventRegisterLimiter, optionalAuth, validate(schema.registerSchema), p.register);
 
 export default router;
