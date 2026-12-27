@@ -77,6 +77,39 @@ describe('decision delivery', () => {
     expect((await request(app).post(`/api/v1/admin/applications/${first.id}/send-now`).set(admin.auth).send({})).body.sent).toBe(true);
     expect(mail.accepted).toHaveLength(1);
   });
+
+  it('resends a released acceptance and gives admins a fresh private link', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const moderator = await makeUser({ role: 'moderator' });
+    const w = await makeWindow();
+    const applicant = await makeAccepted(w.id, 3);
+    const base = `/api/v1/admin/applications/${applicant.id}`;
+    expect((await request(app).post(`${base}/send-now`).set(admin.auth).send({})).status).toBe(200);
+    const original = mail.accepted[0];
+
+    expect((await request(app).post(`${base}/signup-link`).set(moderator.auth)).status).toBe(403);
+    mail.fail = true;
+    const failed = await request(app).post(`${base}/resend-acceptance`).set(admin.auth).send({});
+    expect(failed.status).toBe(502);
+    expect((await checkInvitation(original, applicant.email)).invite).toBeTruthy();
+    mail.fail = false;
+
+    const resent = await request(app).post(`${base}/resend-acceptance`).set(admin.auth).send({});
+    expect(resent.status).toBe(200);
+    expect(resent.headers['cache-control']).toBe('no-store');
+    expect(resent.body.accepted_by_provider).toBe(true);
+    expect(resent.body.link).toContain('/signup?invite=');
+    expect((await checkInvitation(original, applicant.email)).problem).toBe('INVITE_INVALID');
+    expect((await checkInvitation(mail.accepted[1], applicant.email)).invite).toBeTruthy();
+    expect((await checkInvitation(mail.accepted[1], 'other@example.com')).problem).toBe('INVITE_EMAIL_MISMATCH');
+
+    const copied = await request(app).post(`${base}/signup-link`).set(admin.auth);
+    expect(copied.status).toBe(200);
+    expect(copied.body.link).not.toBe(resent.body.link);
+    expect((await checkInvitation(mail.accepted[1], applicant.email)).problem).toBe('INVITE_INVALID');
+    const token = String(copied.body.link).split('invite=')[1];
+    expect((await checkInvitation(token, applicant.email)).invite).toBeTruthy();
+  });
 });
 
 describe('direct innovator invites', () => {
