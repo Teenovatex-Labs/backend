@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { sendClarificationRequest, sendInterviewInvite, sendWaitlistOffer } from '../lib/admissionsEmail.js';
 import { defaultDecisionCopy, renderDecision, type DecisionCopy, type DecisionKind } from '../lib/decisionEmail.js';
 import { isDecision, publishDecision } from '../lib/publishDecision.js';
+import { issueAcceptanceInvite } from '../lib/acceptanceInvites.js';
 import { summarise } from '../lib/alfred/summary.js';
 import type { AuthRequest } from '../middleware/auth.js';
 
@@ -257,6 +258,31 @@ export const sendDecisionNow = async (req: AuthRequest, res: Response): Promise<
   }
   await audit(req.userId!, 'application.send_decision', { type: 'application', id: app.id });
   res.json({ sent: true });
+};
+
+/** A new link is issued after release. Never return or log its token in an audit entry. */
+export const newSignupLink = async (req: AuthRequest, res: Response): Promise<void> => {
+  const app = await find(String(req.params.id));
+  const result = await issueAcceptanceInvite(app.id, req.userId!);
+  await audit(req.userId!, 'application.new_signup_link', { type: 'application', id: app.id });
+  res.set('Cache-Control', 'no-store');
+  res.json(result);
+};
+
+export const resendAcceptance = async (req: AuthRequest, res: Response): Promise<void> => {
+  const app = await find(String(req.params.id));
+  const b = req.body as { subject?: string; body?: string };
+  let result;
+  try {
+    result = await issueAcceptanceInvite(app.id, req.userId!, b.subject && b.body ? { subject: b.subject, body: b.body } : undefined, true);
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    console.error('Resending acceptance failed:', error);
+    throw new HttpError(502, 'EMAIL_FAILED', 'The mail provider did not accept this resend. The previous signup link remains usable.');
+  }
+  await audit(req.userId!, 'application.resend_acceptance', { type: 'application', id: app.id });
+  res.set('Cache-Control', 'no-store');
+  res.json({ ...result, accepted_by_provider: true });
 };
 
 export const sendDecisionsNow = async (req: AuthRequest, res: Response): Promise<void> => {

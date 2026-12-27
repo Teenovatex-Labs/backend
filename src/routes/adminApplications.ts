@@ -24,6 +24,8 @@ router.post('/:id/interview-invite', validate(interviewInviteSchema), c.inviteTo
 router.post('/:id/decision', validate(decisionSchema), c.decide);
 router.post('/:id/email-preview', validate(decisionEmailPreviewSchema), c.previewDecisionEmail);
 router.post('/:id/send-now', validate(decisionEmailCopySchema), c.sendDecisionNow);
+router.post('/:id/signup-link', requirePermission('applications.window'), c.newSignupLink);
+router.post('/:id/resend-acceptance', requirePermission('applications.window'), validate(decisionEmailCopySchema), c.resendAcceptance);
 router.post('/:id/waitlist-offer', c.offerWaitlistPlace);
 router.post('/:id/reverse', validate(reverseSchema), c.reverse);
 
