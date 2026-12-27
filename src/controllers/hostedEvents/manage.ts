@@ -116,7 +116,7 @@ export const updateHosted = async (req: EventRequest, res: Response): Promise<vo
   if (notify && event.status === 'published' && !isOver(event) && (moved || relocated)) {
     const guests = await prisma.eventGuest.findMany({ where: { event_id: e.id, status: 'approved' }, select: { id: true, email: true, full_name: true } });
     const lines = [moved && `New time: ${eventWhen(event)}`, relocated && `New place: ${event.location ?? 'to be announced'}`].filter(Boolean).join('\n');
-    await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: `Updated: ${e.title}`, dedupe_key: `changed:${g.id}:${event.updated_at.getTime()}`, html: renderEventEmail({ heading: 'The plan has changed.', body: `Hi ${firstName(g.full_name)},\n\n${event.title} has been updated.\n\n${lines}\n\nYour ticket still works. If you can no longer make it, you can give up your place from your ticket.`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) } }) })));
+    await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: `Updated: ${e.title}`, dedupe_key: `changed:${g.id}:${event.updated_at.getTime()}`, html: renderEventEmail({ event, heading: 'The plan has changed.', body: `Hi ${firstName(g.full_name)},\n\n${event.title} has been updated.\n\n${lines}\n\nYour ticket still works. If you can no longer make it, you can give up your place from your ticket.`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) } }) })));
   }
   await audit(req.userId!, 'hosted_event.update', target(e), { fields: Object.keys(b), ...(b.status && { status: b.status }) });
   res.json(event);
@@ -166,7 +166,7 @@ export const addOrganizer = async (req: EventRequest, res: Response): Promise<vo
   if (!user) throw new HttpError(404, 'NO_ACCOUNT', 'Nobody with a TeenovateX account uses that email. They need an account before they can help run the event.');
   await prisma.eventOrganizer.upsert({ where: { event_id_user_id: { event_id: e.id, user_id: user.id } }, create: { event_id: e.id, user_id: user.id, role, listed, added_by: req.userId }, update: { role, listed } });
   await audit(req.userId!, 'hosted_event.organizer_add', target(e), { user_id: user.id, role });
-  await queueMail([{ event_id: e.id, to: user.email, subject: `You're helping run ${e.title}`, dedupe_key: `organizer:${e.id}:${user.id}:${role}`, html: renderEventEmail({ heading: "You're on the team.", body: `You can now ${role === 'cohost' ? 'manage' : 'check people in at'} ${e.title} (${eventWhen(e)}). Sign in with your TeenovateX account.`, cta: { label: 'Open the event', href: manageUrl(e.id) } }) }]);
+  await queueMail([{ event_id: e.id, to: user.email, subject: `You're helping run ${e.title}`, dedupe_key: `organizer:${e.id}:${user.id}:${role}`, html: renderEventEmail({ event: e, heading: "You're on the team.", body: `You can now ${role === 'cohost' ? 'manage' : 'check people in at'} ${e.title} (${eventWhen(e)}). Sign in with your TeenovateX account.`, cta: { label: 'Open the event', href: manageUrl(e.id) } }) }]);
   res.status(201).json({ ok: true });
 };
 
@@ -313,7 +313,7 @@ export const createCampaign = async (req: EventRequest, res: Response): Promise<
     const me = await prisma.user.findUniqueOrThrow({ where: { id: req.userId }, select: { email: true, full_name: true } });
     const to = b.test_to ?? me.email;
     // Built like the real one, button included, but the button only opens the event page.
-    await queueMail([{ event_id: e.id, to, subject: `[Test] ${fillEmail(b.subject, e, me.full_name)}`, html: renderEventEmail({ heading: fillEmail(b.subject, e, me.full_name), body: fillEmail(b.body, e, me.full_name), cta: { label: 'See the event', href: eventPageUrl(e.slug) }, footer: `This is a test sent by ${me.full_name}. Nobody else has received it.` }), dedupe_key: `test:${req.userId}:${Date.now()}` }]);
+    await queueMail([{ event_id: e.id, to, subject: `[Test] ${fillEmail(b.subject, e, me.full_name)}`, html: renderEventEmail({ event: e, heading: fillEmail(b.subject, e, me.full_name), body: fillEmail(b.body, e, me.full_name), cta: { label: 'See the event', href: eventPageUrl(e.slug) }, footer: `This is a test sent by ${me.full_name}. Nobody else has received it.` }), dedupe_key: `test:${req.userId}:${Date.now()}` }]);
     await audit(req.userId!, 'hosted_event.email_test', target(e), { to });
     res.status(201).json({ test: true, to });
     return;

@@ -30,10 +30,10 @@ export const promoteWaitlist = async (tx: Prisma.TransactionClient, e: HostedEve
 };
 
 const COPY: Record<EventGuestStatus, (e: HostedEvent) => { subject: string; heading: string; body: string; cta: string }> = {
-  approved: (e) => ({ subject: `You're in: ${e.title}`, heading: "You're in.", body: `${e.title}\n${eventWhen(e)}\n\nShow this QR code at the door. Your ticket page has it too, with anything you still need to sign.`, cta: 'Open your ticket' }),
+  approved: (e) => ({ subject: `You're in: ${e.title}`, heading: "You're in.", body: `${e.title}\n${eventWhen(e)}${e.location ? `\n${e.location}` : ''}\n\nShow this QR code at the door. Your ticket page has it too, with anything you still need to sign.`, cta: 'Open your ticket' }),
   pending: (e) => ({ subject: `We got your request: ${e.title}`, heading: 'Request received.', body: `The organizers of ${e.title} review every request. We'll email you as soon as they decide.`, cta: 'See your request' }),
   waitlisted: (e) => ({ subject: `You're on the waitlist: ${e.title}`, heading: "You're on the waitlist.", body: `${e.title} is full right now. If a place opens up it goes to the waitlist in order, and we'll email you.`, cta: 'See your place' }),
-  invited: (e) => ({ subject: `You're invited: ${e.title}`, heading: "You're invited.", body: `${e.title}\n${eventWhen(e)}\n\nLet us know if you can make it.`, cta: 'Reply to the invitation' }),
+  invited: (e) => ({ subject: `You're invited: ${e.title}`, heading: "You're invited.", body: `${e.title}\n${eventWhen(e)}${e.location && !e.hide_location ? `\n${e.location}` : ''}\n\nLet us know if you can make it.`, cta: 'Reply to the invitation' }),
   declined: (e) => ({ subject: `About your request: ${e.title}`, heading: 'Not this time.', body: `We can't offer you a place at ${e.title}. Thank you for asking, and we hope to see you at another one.`, cta: 'See details' }),
   cancelled: (e) => ({ subject: `Your place is cancelled: ${e.title}`, heading: 'Your place is cancelled.', body: `You're no longer on the list for ${e.title}.`, cta: 'See details' }),
 };
@@ -49,7 +49,7 @@ export const ticketParts = (e: HostedEvent, g: Pick<EventGuest, 'id' | 'full_nam
 
 export const statusMail = (e: HostedEvent, g: Pick<EventGuest, 'id' | 'email' | 'full_name' | 'status' | 'code'>, key = String(Date.now())): Mail => {
   const c = COPY[g.status](e);
-  return { event_id: e.id, to: g.email, subject: c.subject, html: renderEventEmail({ heading: c.heading, body: `Hi ${firstName(g.full_name)},\n\n${c.body}`, cta: { label: c.cta, href: ticketUrl(g.id) }, ...(g.status === 'approved' && ticketParts(e, g)) }), dedupe_key: `status:${g.id}:${g.status}:${key}` };
+  return { event_id: e.id, to: g.email, subject: c.subject, html: renderEventEmail({ ...(['approved', 'invited', 'pending', 'waitlisted'].includes(g.status) && { event: e }), heading: c.heading, body: `Hi ${firstName(g.full_name)},\n\n${c.body}`, cta: { label: c.cta, href: ticketUrl(g.id) }, ...(g.status === 'approved' && ticketParts(e, g)) }), dedupe_key: `status:${g.id}:${g.status}:${key}` };
 };
 
 export const signRequestMail = (
@@ -67,6 +67,7 @@ export const signRequestMail = (
     to: s.signer_email,
     subject: `${reminder ? 'Reminder: please' : 'Please'} sign: ${docTitle}`,
     html: renderEventEmail({
+      event: e,
       heading: forSelf ? 'One thing to sign.' : `${firstName(g.full_name)} needs your signature.`,
       body: `Hi ${firstName(s.signer_name)},\n\nBefore ${who} can attend ${e.title} (${eventWhen(e)}), please read and sign "${docTitle}". It takes about two minutes on your phone, with nothing to print or install.`,
       cta: { label: 'Read and sign', href: signUrl(s.id) },

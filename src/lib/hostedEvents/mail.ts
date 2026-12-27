@@ -10,13 +10,28 @@ export const escapeHtml = (s: string) =>
 export const eventWhen = (e: Pick<HostedEvent, 'starts_at' | 'timezone'>) =>
   new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: e.timezone }).format(e.starts_at);
 
+type Pictured = Pick<HostedEvent, 'starts_at' | 'timezone' | 'cover_url' | 'title'>;
+
+/** The cover at email size. JPEG, because Outlook on Windows cannot show the WebP we store. */
+const bannerUrl = (cover: string) => cover.replace(/(res\.cloudinary\.com\/[^/]+\/image\/upload\/)/, '$1c_fill,w_960,h_480,q_auto,f_jpg/');
+
+/** The event's banner and its date in large type, as on the event page. */
+const masthead = (e: Pictured) => {
+  const part = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { ...o, timeZone: e.timezone }).format(e.starts_at);
+  return `${e.cover_url ? `<img src="${escapeHtml(bannerUrl(e.cover_url))}" alt="${escapeHtml(e.title)}" width="480" style="display:block;width:100%;max-width:480px;height:auto;margin:28px 0 0;border:1px solid #262822;box-sizing:border-box;">` : ''}
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:28px 0 0;"><tr>
+<td style="font-family:'Playfair Display',Georgia,serif;font-style:italic;font-size:76px;line-height:68px;letter-spacing:-0.05em;color:#262822;padding-right:16px;">${part({ day: 'numeric' })}</td>
+<td valign="bottom" style="font-size:16px;line-height:1.35;color:#5c6055;padding-bottom:6px;"><strong style="color:#262822;">${part({ month: 'long' })}</strong><br>${part({ weekday: 'long' })}</td></tr></table>`;
+};
+
 /** The quiet, single-column layout every event email shares. `body` is plain text. */
-export const renderEventEmail = (o: { heading: string; body: string; cta?: { label: string; href: string }; footer?: string; ticket?: { qr: string; name: string; code: string }; links?: { label: string; href: string }[] }) => `<!DOCTYPE html>
+export const renderEventEmail = (o: { event?: Pictured; heading: string; body: string; cta?: { label: string; href: string }; footer?: string; ticket?: { qr: string; name: string; code: string }; links?: { label: string; href: string }[] }) => `<!DOCTYPE html>
 <html><body style="margin:0;padding:40px 16px;background:#fff9eb;font-family:Helvetica,Arial,sans-serif;color:#262822;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
 <table role="presentation" width="100%" style="max-width:480px;"><tr><td>
 <img src="${config.siteUrl}/assets/logo-long5.png" alt="TeenovateX" height="26" style="height:26px;width:auto;display:block;">
-<h1 style="margin:36px 0 16px;font-size:24px;line-height:1.25;letter-spacing:-0.02em;">${escapeHtml(o.heading)}</h1>
+${o.event ? masthead(o.event) : ''}
+<h1 style="margin:${o.event ? 28 : 36}px 0 16px;font-size:24px;line-height:1.25;letter-spacing:-0.02em;">${escapeHtml(o.heading)}</h1>
 <p style="margin:0;font-size:15px;line-height:1.7;color:#5c6055;white-space:pre-line;">${escapeHtml(o.body)}</p>
 ${o.ticket ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:28px 0 0;background:#ffffff;border:1px solid #262822;"><tr><td align="center" style="padding:20px 28px;">
 <img src="${escapeHtml(o.ticket.qr)}" alt="Your QR code. If it does not show, open your ticket or give the code below." width="200" height="200" style="display:block;width:200px;height:200px;">

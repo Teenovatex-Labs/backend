@@ -6,6 +6,7 @@ import { app } from '../src/app.js';
 import { prisma } from '../src/db.js';
 import { runCampaigns, runEventReminders } from '../src/jobs/eventMail.js';
 import { makeToken, stopUrl } from '../src/lib/hostedEvents/links.js';
+import { statusMail } from '../src/lib/hostedEvents/guests.js';
 import { drainMail } from '../src/lib/hostedEvents/mail.js';
 import { makeUser } from './factories.js';
 import { resetDb } from './helpers.js';
@@ -138,7 +139,7 @@ describe('registration', () => {
 
 describe('tickets in email', () => {
   it('carry a working QR code and calendar links, and stop when the place is given up', async () => {
-    const e = await makeEvent({ title: 'Build, Day; one' });
+    const e = await makeEvent({ title: 'Build, Day; one', cover_url: 'https://res.cloudinary.com/tx/image/upload/v1/events/c.webp' });
     await register(e.slug, adult('a'));
     const g = await guest('a@example.com');
     const html = (await mailTo('a@example.com'))[0]!.html;
@@ -146,6 +147,10 @@ describe('tickets in email', () => {
     expect(html).toContain(`${link}/qr.png`);
     expect(html).toContain(g.code);
     expect(html).toContain('calendar.google.com');
+    expect(html).toContain('12 Secret Road');
+    expect(html).toContain('https://res.cloudinary.com/tx/image/upload/c_fill,w_960,h_480,q_auto,f_jpg/v1/events/c.webp');
+    // An invitation goes out before the place is confirmed, so a hidden address stays hidden.
+    expect(statusMail(e, { ...g, status: 'invited' }).html).not.toContain('Secret');
     const qr = await request(app).get(`${link}/qr.png`);
     expect(qr.headers).toMatchObject({ 'content-type': 'image/png', 'cross-origin-resource-policy': 'cross-origin' });
     expect((await sharp(qr.body as Buffer).metadata()).width).toBe(600);

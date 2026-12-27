@@ -49,7 +49,7 @@ export const runCampaigns = async (now = new Date()): Promise<number> => {
     // The mail goes in before the date moves on; if we stop in between, the keys below prevent a second copy.
     const seen = new Set<string>();
     const people = e.status === 'published' ? (await audienceOf(e, c.audience)).filter((p) => !seen.has(p.email) && seen.add(p.email)) : [];
-    queued += await queueMail(people.map((p) => ({ event_id: e.id, campaign_id: c.id, to: p.email, subject: fillEmail(c.subject, e, p.name), html: renderEventEmail({ heading: fillEmail(c.subject, e, p.name), body: fillEmail(c.body, e, p.name), cta: p.cta, footer: p.footer }), dedupe_key: `campaign:${c.id}:${c.runs}:${p.email}` })));
+    queued += await queueMail(people.map((p) => ({ event_id: e.id, campaign_id: c.id, to: p.email, subject: fillEmail(c.subject, e, p.name), html: renderEventEmail({ event: e, heading: fillEmail(c.subject, e, p.name), body: fillEmail(c.body, e, p.name), cta: p.cta, footer: p.footer }), dedupe_key: `campaign:${c.id}:${c.runs}:${p.email}` })));
     await prisma.eventCampaign.updateMany({ where: { id: c.id, runs: c.runs, status: 'scheduled' }, data: { runs: { increment: 1 }, ...(next ? { next_send_at: next } : { status: 'done' }) } });
   }
   return queued;
@@ -74,7 +74,7 @@ export const runEventReminders = async (now = new Date()): Promise<number> => {
       const which = left <= HOUR ? '1h' : '24h';
       // Someone who got their ticket minutes ago does not need reminding about it.
       const guests = await prisma.eventGuest.findMany({ where: { event_id: e.id, status: 'approved', checked_in_at: null, updated_at: { lt: new Date(now.getTime() - HOUR) } } });
-      queued += await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: which === '1h' ? `Starting soon: ${e.title}` : `Coming up: ${e.title}`, dedupe_key: `remind:${which}:${g.id}:${e.starts_at.getTime()}`, html: renderEventEmail({ heading: which === '1h' ? 'Starting soon.' : 'See you soon.', body: `Hi ${firstName(g.full_name)},\n\n${e.title}\n${eventWhen(e)}${e.location ? `\n${e.location}` : ''}\n\nShow this QR code at the door.`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) }, ...ticketParts(e, g) }) })));
+      queued += await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: which === '1h' ? `Starting soon: ${e.title}` : `Coming up: ${e.title}`, dedupe_key: `remind:${which}:${g.id}:${e.starts_at.getTime()}`, html: renderEventEmail({ event: e, heading: which === '1h' ? 'Starting soon.' : 'See you soon.', body: `Hi ${firstName(g.full_name)},\n\n${e.title}\n${eventWhen(e)}${e.location ? `\n${e.location}` : ''}\n\nShow this QR code at the door.`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) }, ...ticketParts(e, g) }) })));
     }
     if (e.sign_reminder_days > 0) {
       const wait = new Date(now.getTime() - e.sign_reminder_days * DAY);
