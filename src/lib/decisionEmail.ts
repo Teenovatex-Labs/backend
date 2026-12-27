@@ -40,8 +40,14 @@ export const sendDecision = async (to: string, kind: DecisionKind, firstName: st
   if (test && !(await testRecipientAllowed(to))) return;
   const rendered = renderDecision(kind, firstName, link, copy, test);
   if (gmail) {
-    await gmail.sendMail({ from: `"TeenovateX Labs" <${config.eventMail.gmailUser}>`, to, subject: rendered.subject, html: rendered.html });
+    const result = await gmail.sendMail({ from: `"TeenovateX Labs" <${config.eventMail.gmailUser}>`, to, subject: rendered.subject, html: rendered.html });
+    if (!result.accepted.some((address) => (typeof address === 'string' ? address : address.address).toLowerCase() === to.toLowerCase()) || result.rejected.length) {
+      throw new Error('Mail server did not accept the decision email recipient');
+    }
   } else {
+    // The generic Resend helper logs and returns in development without a key.
+    // That must never turn a real decision into a falsely "sent" one.
+    if (!config.resend.apiKey) throw new Error('No decision email provider is configured');
     await send(to, rendered.subject.replace(/^\[TEST\] /, ''), rendered.html, 'Application decision', kind, { test });
   }
 };
