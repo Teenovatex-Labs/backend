@@ -15,7 +15,7 @@ const publicShape = (e: HostedEvent, going: number, showPlace = false) => ({
   slug: e.slug, title: e.title, description: e.description, starts_at: e.starts_at, ends_at: e.ends_at, timezone: e.timezone,
   location: e.hide_location && !showPlace ? null : e.location,
   location_hidden: e.hide_location && !showPlace && !!e.location,
-  cover_url: e.cover_url, status: e.status, going,
+  cover_url: e.cover_url, status: e.status, audience: e.audience, going,
   spots_left: e.capacity === null ? null : Math.max(0, e.capacity - going),
   is_over: isOver(e), registration_open: e.registration_open && e.status === 'published' && !isOver(e),
   approval_required: e.approval_required, waitlist_enabled: e.waitlist_enabled,
@@ -65,6 +65,10 @@ export const register = async (req: AuthRequest, res: Response): Promise<void> =
   if (isOver(e)) throw new HttpError(409, 'EVENT_OVER', 'This event has already happened.');
   const answers = cleanAnswers(e.questions, b.answers);
   if (b.website) { res.status(202).json({ status: 'pending' }); return; }
+  if (e.audience === 'teenovators') {
+    const member = await prisma.user.findFirst({ where: { email: { equals: b.email, mode: 'insensitive' }, email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { id: true } });
+    if (!member) throw new HttpError(403, 'TEENOVATORS_ONLY', 'This event is for active Teenovators. Use the email on your TeenovateX account.');
+  }
 
   const result = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
@@ -142,6 +146,10 @@ export const replyTicket = async (req: Request, res: Response): Promise<void> =>
     const now = await tx.eventGuest.findUniqueOrThrow({ where: { id: g.id } });
     if (yes) {
       if (now.status !== 'invited') throw new HttpError(409, 'NOT_INVITED', 'This invitation has already been answered.');
+      if (e.audience === 'teenovators') {
+        const member = await tx.user.findFirst({ where: { email: { equals: now.email, mode: 'insensitive' }, email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { id: true } });
+        if (!member) throw new HttpError(403, 'TEENOVATORS_ONLY', 'This event is for active Teenovators. Use the email on your TeenovateX account.');
+      }
       // An invitation skips approval, but not a full room.
       const landing = await landingStatus(tx, { ...e, approval_required: false });
       if (!landing) throw new HttpError(409, 'EVENT_FULL', 'This event is full.');

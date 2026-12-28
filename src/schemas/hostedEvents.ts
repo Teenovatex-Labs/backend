@@ -23,6 +23,7 @@ const eventFields = {
   timezone: timezone.optional(),
   location: z.string().trim().max(300).nullable().optional(),
   capacity: z.number().int().positive().max(100_000).nullable().optional(),
+  audience: z.enum(['global', 'teenovators']).default('global'),
 };
 export const createHostedEventSchema = z.object({ ...eventFields, description: eventFields.description.default('') });
 export const updateHostedEventSchema = z.object({
