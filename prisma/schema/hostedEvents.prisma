@@ -68,6 +68,8 @@ model HostedEvent {
   // Unlisted events open by link but never appear in the public list.
   listed             Boolean           @default(true)
   registration_open  Boolean           @default(true)
+  // Public events welcome everyone; restricted events accept active TeenovateX members only.
+  audience           String            @default("global")
   approval_required  Boolean           @default(false)
   waitlist_enabled   Boolean           @default(true)
   // [{ id, label, type: text|select|checkbox, required, options? }]
