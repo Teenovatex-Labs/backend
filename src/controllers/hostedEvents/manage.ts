@@ -69,7 +69,7 @@ export const createHosted = async (req: AuthRequest, res: Response): Promise<voi
   const b = req.body as EventBody & { title: string; description: string; starts_at: string };
   const d = dates(b);
   checkOrder(d.starts_at!, d.ends_at ?? null);
-  const event = await prisma.hostedEvent.create({ data: { title: b.title, description: b.description, location: b.location ?? null, capacity: b.capacity ?? null, ...(b.timezone && { timezone: b.timezone }), starts_at: d.starts_at!, ends_at: d.ends_at ?? null, slug: await newSlug(b.title), created_by: req.userId } });
+  const event = await prisma.hostedEvent.create({ data: { title: b.title, description: b.description, location: b.location ?? null, capacity: b.capacity ?? null, audience: b.audience ?? 'global', ...(b.timezone && { timezone: b.timezone }), starts_at: d.starts_at!, ends_at: d.ends_at ?? null, slug: await newSlug(b.title), created_by: req.userId } });
   await audit(req.userId!, 'hosted_event.create', target(event), { title: event.title });
   res.status(201).json(event);
 };
@@ -179,6 +179,11 @@ export const removeOrganizer = async (req: EventRequest, res: Response): Promise
 
 // --- guests ---------------------------------------------------------------------------------
 
+/** Match current, verified active accounts by email; guests never need to sign in. */
+const memberEmails = async (emails: string[]) => new Set((emails.length ? await prisma.user.findMany({
+  where: { OR: emails.map((email) => ({ email: { equals: email, mode: 'insensitive' as const } })), email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { email: true },
+}) : []).map((u) => u.email.toLowerCase()));
+
 const guestInclude = { signatures: { select: { id: true, status: true, document: { select: { id: true, title: true, required: true } } } } } as const;
 type GuestRow = Prisma.EventGuestGetPayload<{ include: typeof guestInclude }>;
 const ready = (g: GuestRow) => g.signatures.every((s) => !s.document.required || s.status === 'signed' || s.status === 'voided');
@@ -188,9 +193,10 @@ export const listGuests = async (req: EventRequest, res: Response): Promise<void
   // Door staff only need the people who can walk in.
   const door = req.access === 'checkin';
   const guests = await prisma.eventGuest.findMany({ where: { event_id: req.event!.id, ...(door && { status: 'approved' as const }) }, orderBy: { created_at: 'asc' }, include: guestInclude });
+  const members = door ? new Set<string>() : await memberEmails(guests.map((g) => g.email));
   res.json({
     guests: guests.map((g) => (door ? doorShape(g) : {
-      ...doorShape(g), email: g.email, guardian_name: g.guardian_name, guardian_email: g.guardian_email, answers: g.answers, code: g.code, created_at: g.created_at,
+      ...doorShape(g), is_teenovator: members.has(g.email.toLowerCase()), email: g.email, guardian_name: g.guardian_name, guardian_email: g.guardian_email, answers: g.answers, code: g.code, created_at: g.created_at,
       feedback_rating: g.feedback_rating, feedback_text: g.feedback_text, documents: g.signatures.map((s) => ({ signature_id: s.id, title: s.document.title, status: s.status })),
     })),
   });
