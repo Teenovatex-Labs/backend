@@ -97,6 +97,11 @@ export const updateHosted = async (req: EventRequest, res: Response): Promise<vo
   if (status === 'published' && (b.cover_url === null || !e.cover_url)) throw new HttpError(400, 'COVER_REQUIRED', 'Add a cover image. Every published event needs one.');
   if (status === 'draft' && e.status === 'published' && (await prisma.eventGuest.count({ where: { event_id: e.id } }))) throw new HttpError(409, 'HAS_GUESTS', 'People have already registered. Cancel the event instead, so they are told.');
   if (b.slug && b.slug !== e.slug && (RESERVED.includes(b.slug) || (await prisma.hostedEvent.findUnique({ where: { slug: b.slug }, select: { id: true } })))) throw new HttpError(409, 'LINK_TAKEN', 'That link is already in use. Try another.');
+  if (b.audience === 'teenovators' && e.audience !== 'teenovators') {
+    const guests = await prisma.eventGuest.findMany({ where: { event_id: e.id, status: { in: ['approved', 'pending', 'waitlisted', 'invited'] } }, select: { email: true } });
+    const members = await memberEmails(guests.map((g) => g.email));
+    if (guests.some((g) => !members.has(g.email.toLowerCase()))) throw new HttpError(409, 'OUTSIDE_GUESTS', 'Some current guests are not Teenovators. Resolve those registrations before restricting this event.');
+  }
   checkOrder(d.starts_at ?? e.starts_at, d.ends_at === undefined ? e.ends_at : d.ends_at);
   const { event, promoted } = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
@@ -209,6 +214,7 @@ export const addGuest = async (req: EventRequest, res: Response): Promise<void> 
   const guest = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
     if (await tx.eventGuest.findUnique({ where: { event_id_email: { event_id: e.id, email: b.email } } })) throw new HttpError(409, 'ALREADY_LISTED', 'Someone with that email is already on the list.');
+    if (e.audience === 'teenovators' && !(await tx.user.findFirst({ where: { email: { equals: b.email, mode: 'insensitive' }, email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { id: true } }))) throw new HttpError(403, 'TEENOVATORS_ONLY', 'This event is for active Teenovators. Use the email on their TeenovateX account.');
     await rememberPerson({ ...b, guardian_name: b.guardian_name ?? null, guardian_email: b.guardian_email ?? null }, tx);
     return tx.eventGuest.create({ data: { event_id: e.id, full_name: b.full_name, email: b.email, is_minor: b.is_minor, guardian_name: b.is_minor ? b.guardian_name! : null, guardian_email: b.is_minor ? b.guardian_email! : null, status: b.status, code: newGuestCode() } });
   });
@@ -228,6 +234,7 @@ export const editGuest = async (req: EventRequest, res: Response): Promise<void>
   if (!before) throw new HttpError(404, 'NOT_FOUND', 'Guest not found');
   const clash = await prisma.eventGuest.findFirst({ where: { event_id: e.id, email: b.email, id: { not: before.id } }, select: { id: true } });
   if (clash) throw new HttpError(409, 'ALREADY_LISTED', 'Someone with that email is already on the list.');
+  if (e.audience === 'teenovators' && !(await prisma.user.findFirst({ where: { email: { equals: b.email, mode: 'insensitive' }, email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { id: true } }))) throw new HttpError(403, 'TEENOVATORS_ONLY', 'This event is for active Teenovators. Use the email on their TeenovateX account.');
   const g = await prisma.eventGuest.update({ where: { id: before.id }, data: { full_name: b.full_name, email: b.email, is_minor: b.is_minor, guardian_name: b.is_minor ? b.guardian_name! : null, guardian_email: b.is_minor ? b.guardian_email! : null } });
   await rememberPerson(g);
   // A corrected address replaces the wrong one, unless another event still uses it.
@@ -261,6 +268,12 @@ export const setGuestStatus = async (req: EventRequest, res: Response): Promise<
   const { changed, promoted } = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
     const rows = await tx.eventGuest.findMany({ where: { event_id: e.id, id: { in: ids }, status: { not: status } } });
+    if (e.audience === 'teenovators' && (status === 'approved' || status === 'waitlisted')) {
+      const members = await tx.user.findMany({ where: { OR: rows.map((g) => ({ email: { equals: g.email, mode: 'insensitive' as const } })), email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { email: true } });
+      const allowed = new Set(members.map((u) => u.email.toLowerCase()));
+      if (rows.some((g) => !allowed.has(g.email.toLowerCase()))) throw new HttpError(403, 'TEENOVATORS_ONLY', 'Only active Teenovators can be given a place at this event.');
+    }
+
     await tx.eventGuest.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { status, ...(status !== 'approved' && { checked_in_at: null, checked_in_by: null }) } });
     // Moving someone to the waitlist must not bring them straight back in.
     const promoted: EventGuest[] = status === 'waitlisted' ? [] : await promoteWaitlist(tx, e);
