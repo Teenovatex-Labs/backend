@@ -154,6 +154,7 @@ describe('event audience', () => {
     expect((await prisma.eventGuest.count({ where: { event_id: e.id } }))).toBe(2);
     const list = await request(app).get(`${API}/manage/${e.id}/guests`).set(admin.auth);
     expect(list.body.guests.every((g: { is_teenovator: boolean }) => g.is_teenovator)).toBe(true);
+    expect((await request(app).post(`${API}/manage/${e.id}/guests`).set(admin.auth).send({ ...adult('stranger'), status: 'approved' })).body.code).toBe('TEENOVATORS_ONLY');
     const approval = await makeEvent({ audience: 'teenovators', approval_required: true });
     expect((await register(approval.slug, adult('first', { email: first.user.email }))).body.status).toBe('pending');
   });
@@ -168,7 +169,8 @@ describe('event audience', () => {
     const { body } = await request(app).get(`${API}/manage/${e.id}/guests`).set(admin.auth);
     expect(body.guests.find((g: { email: string }) => g.email === member.user.email).is_teenovator).toBe(true);
     expect(body.guests.find((g: { email: string }) => g.email === 'visitor@example.com').is_teenovator).toBe(false);
-    expect((await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ audience: 'teenovators' })).status).toBe(200);
+    expect((await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ audience: 'teenovators' })).body.code).toBe('OUTSIDE_GUESTS');
+    expect((await request(app).post(`${API}/manage/${e.id}/guests`).set(admin.auth).send({ ...adult('outside'), status: 'approved' })).status).toBe(201);
   });
 });
 
