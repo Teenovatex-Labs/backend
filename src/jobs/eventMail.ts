@@ -74,7 +74,7 @@ export const runEventReminders = async (now = new Date()): Promise<number> => {
       const which = left <= HOUR ? '1h' : '24h';
       // Someone who got their ticket minutes ago does not need reminding about it.
       const guests = await prisma.eventGuest.findMany({ where: { event_id: e.id, status: 'approved', checked_in_at: null, updated_at: { lt: new Date(now.getTime() - HOUR) } } });
-      queued += await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: which === '1h' ? `Starting soon: ${e.title}` : `Coming up: ${e.title}`, dedupe_key: `remind:${which}:${g.id}:${e.starts_at.getTime()}`, html: renderEventEmail({ heading: which === '1h' ? 'Starting soon.' : 'See you soon.', body: `Hi ${firstName(g.full_name)},\n\n${e.title}\n${eventWhen(e)}${e.location ? `\n${e.location}` : ''}\n\nShow this QR code at the door.`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) }, ...ticketParts(e, g) }) })));
+      queued += await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: which === '1h' ? `Starting soon: ${e.title}` : `Coming up: ${e.title}`, dedupe_key: `remind:${which}:${g.id}:${e.starts_at.getTime()}`, html: renderEventEmail({ heading: which === '1h' ? 'Starting soon.' : 'See you soon.', body: `Hi ${firstName(g.full_name)},\n\n${e.title}\n${eventWhen(e)}${e.location ? `\n${e.location}` : ''}\n\n${e.kind === 'challenge' ? 'Open your ticket at launch to reveal the prompt and start your entry.' : 'Show this QR code at the door.'}`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) }, ...(e.kind === 'event' && ticketParts(e, g)) }) })));
     }
     if (e.sign_reminder_days > 0) {
       const wait = new Date(now.getTime() - e.sign_reminder_days * DAY);
@@ -89,7 +89,7 @@ export const runEventReminders = async (now = new Date()): Promise<number> => {
     }
   }
   // Within a day of the end, so switching this on later does not write to guests of old events.
-  const over = await prisma.hostedEvent.findMany({ where: { status: 'published', feedback_email: true, starts_at: { lt: now, gt: new Date(now.getTime() - 8 * DAY) } } });
+  const over = await prisma.hostedEvent.findMany({ where: { status: 'published', kind: 'event', feedback_email: true, starts_at: { lt: now, gt: new Date(now.getTime() - 8 * DAY) } } });
   for (const e of over) {
     const end = e.ends_at?.getTime() ?? e.starts_at.getTime() + 3 * HOUR;
     if (now.getTime() < end + HOUR || now.getTime() > end + DAY) continue;
