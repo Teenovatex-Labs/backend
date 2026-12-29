@@ -174,6 +174,52 @@ describe('event audience', () => {
   });
 });
 
+describe('challenges', () => {
+  const entry = { title: 'My project', description: 'A thoughtful project built for the challenge.', project_url: 'https://example.com/project', proof: 'I used the release prompt in the demo.', teammates: [] };
+
+  it('keeps a locked prompt private until launch and accepts edits only before the deadline', async () => {
+    const e = await makeEvent({ kind: 'challenge', starts_at: at(1), submission_deadline: at(2), challenge_brief: 'Make a tool', launch_prompt: 'Use a yellow clock', launch_locked: true });
+    await register(e.slug, adult('maker'));
+    const g = await guest('maker@example.com');
+    const url = `${API}/ticket/${makeToken('ticket', g.id)}`;
+    expect(JSON.stringify((await request(app).get(`${API}/${e.slug}`)).body)).not.toContain('yellow clock');
+    expect(JSON.stringify((await request(app).get(url)).body)).not.toContain('yellow clock');
+    expect((await request(app).post(`${url}/start`)).body.code).toBe('NOT_STARTED');
+    expect((await request(app).put(`${url}/submission`).send(entry)).body.code).toBe('NOT_STARTED');
+    await prisma.hostedEvent.update({ where: { id: e.id }, data: { starts_at: at(-1) } });
+    const started = await request(app).post(`${url}/start`);
+    expect(started.status).toBe(200);
+    expect((await request(app).get(url)).body.challenge.launch_prompt).toBe('Use a yellow clock');
+    expect((await request(app).put(`${url}/submission`).send({ ...entry, launch_code: 'fake' })).body.code).toBe('LAUNCH_CODE_REQUIRED');
+    expect((await request(app).put(`${url}/submission`).send({ ...entry, launch_code: started.body.launch_code })).status).toBe(200);
+    expect((await request(app).put(`${url}/submission`).send({ ...entry, title: 'Improved project', launch_code: started.body.launch_code })).body.submission.title).toBe('Improved project');
+    await prisma.hostedEvent.update({ where: { id: e.id }, data: { submission_deadline: at(-0.1) } });
+    expect((await request(app).put(`${url}/submission`).send({ ...entry, launch_code: started.body.launch_code })).body.code).toBe('DEADLINE_PASSED');
+  });
+
+  it('lets approved entrants submit earlier work when unlocked, while keeping approval and team eligibility', async () => {
+    const e = await makeEvent({ kind: 'challenge', starts_at: at(10), submission_deadline: at(11), challenge_brief: 'Make a tool', launch_locked: false, audience: 'teenovators', max_team_size: 2, require_repo: true, allow_resubmission: false, approval_required: true });
+    const admin = await makeUser({ role: 'admin' });
+    const captain = await makeUser();
+    const teammate = await makeUser();
+    expect((await register(e.slug, adult('captain', { email: captain.user.email }))).body.status).toBe('pending');
+    const g = await guest(captain.user.email);
+    const url = `${API}/ticket/${makeToken('ticket', g.id)}`;
+    expect((await request(app).put(`${url}/submission`).send(entry)).body.code).toBe('NOT_APPROVED');
+    await request(app).patch(`${API}/manage/${e.id}/guests`).set(admin.auth).send({ ids: [g.id], status: 'approved' });
+    expect((await request(app).put(`${url}/submission`).send(entry)).body.code).toBe('REPO_REQUIRED');
+    const body = { ...entry, repo_url: 'https://example.com/source', teammates: [teammate.user.email] };
+    expect((await request(app).put(`${url}/submission`).send(body)).body.code).toBe('TEAM_NOT_APPROVED');
+    await register(e.slug, adult('teammate', { email: teammate.user.email }));
+    const teammateGuest = await guest(teammate.user.email);
+    await request(app).patch(`${API}/manage/${e.id}/guests`).set(admin.auth).send({ ids: [teammateGuest.id], status: 'approved' });
+    expect((await request(app).put(`${url}/submission`).send(body)).status).toBe(200);
+    expect((await request(app).put(`${url}/submission`).send(body)).body.code).toBe('ALREADY_SUBMITTED');
+    const list = await request(app).get(`${API}/manage/${e.id}/submissions`).set(admin.auth);
+    expect(list.body.submissions[0].team_members[0].is_teenovator).toBe(true);
+  });
+});
+
 describe('tickets in email', () => {
   it('carry a working QR code and calendar links, and stop when the place is given up', async () => {
     const e = await makeEvent({ title: 'Build, Day; one' });
