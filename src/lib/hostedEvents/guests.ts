@@ -9,7 +9,7 @@ export const firstName = (full: string) => full.trim().split(/\s+/)[0] ?? full;
 /** One event at a time, so capacity checks and the change they allow can't be split by a rival request. */
 export const lockEvent = (tx: Prisma.TransactionClient, id: string) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
 
-export const isOver = (e: Pick<HostedEvent, 'starts_at' | 'ends_at'>, now = Date.now()) => (e.ends_at?.getTime() ?? e.starts_at.getTime() + 3 * 3_600_000) < now;
+export const isOver = (e: Pick<HostedEvent, 'starts_at' | 'ends_at'> & Partial<Pick<HostedEvent, 'kind' | 'submission_deadline'>>, now = Date.now()) => (e.kind === 'challenge' ? e.submission_deadline?.getTime() ?? Infinity : e.ends_at?.getTime() ?? e.starts_at.getTime() + 3 * 3_600_000) < now;
 
 /** Where someone registering right now would land. Null when there is no room and no waitlist. */
 export const landingStatus = async (client: Prisma.TransactionClient, e: HostedEvent): Promise<EventGuestStatus | null> => {
@@ -30,7 +30,7 @@ export const promoteWaitlist = async (tx: Prisma.TransactionClient, e: HostedEve
 };
 
 const COPY: Record<EventGuestStatus, (e: HostedEvent) => { subject: string; heading: string; body: string; cta: string }> = {
-  approved: (e) => ({ subject: `You're in: ${e.title}`, heading: "You're in.", body: `${e.title}\n${eventWhen(e)}\n\nShow this QR code at the door. Your ticket page has it too, with anything you still need to sign.`, cta: 'Open your ticket' }),
+  approved: (e) => ({ subject: `You're in: ${e.title}`, heading: "You're in.", body: e.kind === 'challenge' ? `${e.title}\nLaunch: ${eventWhen(e)}\n\nYour private challenge workspace is on your ticket page. ${e.launch_locked ? 'Open it at launch to reveal your prompt and personal code.' : 'Earlier work is welcome; you can submit before the deadline.'}` : `${e.title}\n${eventWhen(e)}\n\nShow this QR code at the door. Your ticket page has it too, with anything you still need to sign.`, cta: 'Open your ticket' }),
   pending: (e) => ({ subject: `We got your request: ${e.title}`, heading: 'Request received.', body: `The organizers of ${e.title} review every request. We'll email you as soon as they decide.`, cta: 'See your request' }),
   waitlisted: (e) => ({ subject: `You're on the waitlist: ${e.title}`, heading: "You're on the waitlist.", body: `${e.title} is full right now. If a place opens up it goes to the waitlist in order, and we'll email you.`, cta: 'See your place' }),
   invited: (e) => ({ subject: `You're invited: ${e.title}`, heading: "You're invited.", body: `${e.title}\n${eventWhen(e)}\n\nLet us know if you can make it.`, cta: 'Reply to the invitation' }),
@@ -49,7 +49,7 @@ export const ticketParts = (e: HostedEvent, g: Pick<EventGuest, 'id' | 'full_nam
 
 export const statusMail = (e: HostedEvent, g: Pick<EventGuest, 'id' | 'email' | 'full_name' | 'status' | 'code'>, key = String(Date.now())): Mail => {
   const c = COPY[g.status](e);
-  return { event_id: e.id, to: g.email, subject: c.subject, html: renderEventEmail({ heading: c.heading, body: `Hi ${firstName(g.full_name)},\n\n${c.body}`, cta: { label: c.cta, href: ticketUrl(g.id) }, ...(g.status === 'approved' && ticketParts(e, g)) }), dedupe_key: `status:${g.id}:${g.status}:${key}` };
+  return { event_id: e.id, to: g.email, subject: c.subject, html: renderEventEmail({ heading: c.heading, body: `Hi ${firstName(g.full_name)},\n\n${c.body}`, cta: { label: c.cta, href: ticketUrl(g.id) }, ...(g.status === 'approved' && e.kind === 'event' && ticketParts(e, g)) }), dedupe_key: `status:${g.id}:${g.status}:${key}` };
 };
 
 export const signRequestMail = (
