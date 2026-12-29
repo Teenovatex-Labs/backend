@@ -8,6 +8,11 @@ enum HostedEventStatus {
   cancelled
 }
 
+enum HostedEventKind {
+  event
+  challenge
+}
+
 enum EventOrganizerRole {
   // Everything the owner can do except delete the event.
   cohost
@@ -56,6 +61,22 @@ model HostedEvent {
   slug               String            @unique
   title              String
   description        String
+  kind               HostedEventKind   @default(event)
+  challenge_brief    String?           @db.Text
+  challenge_images   Json              @default("[]")
+  challenge_rules    String?           @db.Text
+  judging_criteria   String?           @db.Text
+  prizes             String?           @db.Text
+  submission_guide   String?           @db.Text
+  submission_link    String?
+  submission_mode    String            @default("internal")
+  submission_deadline DateTime?
+  launch_prompt      String?           @db.Text
+  launch_locked      Boolean           @default(true)
+  require_repo       Boolean           @default(false)
+  require_demo       Boolean           @default(false)
+  allow_resubmission Boolean           @default(true)
+  max_team_size      Int               @default(1)
   starts_at          DateTime
   ends_at            DateTime?
   timezone           String            @default("Africa/Lagos")
@@ -87,6 +108,7 @@ model HostedEvent {
 
   organizers EventOrganizer[]
   guests     EventGuest[]
+  submissions ChallengeSubmission[]
   documents  EventDocument[]
   campaigns  EventCampaign[]
   mail       EventMail[]
@@ -128,6 +150,8 @@ model EventGuest {
   status          EventGuestStatus @default(pending)
   // What the QR code holds.
   code            String           @unique
+  launch_code     String?          @unique
+  launched_at     DateTime?
   checked_in_at   DateTime?
   checked_in_by   String?
   feedback_rating Int?
@@ -138,10 +162,31 @@ model EventGuest {
   event      HostedEvent      @relation(fields: [event_id], references: [id], onDelete: Cascade)
   user       User?            @relation(fields: [user_id], references: [id], onDelete: SetNull)
   signatures EventSignature[]
+  submission ChallengeSubmission?
 
   @@unique([event_id, email])
   @@index([event_id, status])
   @@map("event_guests")
+}
+
+model ChallengeSubmission {
+  id          String   @id @default(uuid())
+  guest_id    String   @unique
+  event_id    String
+  title       String
+  description String   @db.Text
+  project_url String
+  repo_url    String?
+  demo_url    String?
+  proof       String   @db.Text
+  teammates   Json     @default("[]")
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  guest EventGuest @relation(fields: [guest_id], references: [id], onDelete: Cascade)
+  event HostedEvent @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  @@index([event_id, created_at])
+  @@map("challenge_submissions")
 }
 
 model EventDocument {
