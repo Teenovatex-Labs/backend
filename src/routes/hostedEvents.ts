@@ -28,12 +28,15 @@ router.patch('/manage/:id', host, validate(schema.updateHostedEventSchema), m.up
 router.delete('/manage/:id', m.eventAccess('staff'), m.deleteHosted);
 router.post('/manage/:id/duplicate', m.eventAccess('staff'), writeLimiter, m.duplicateHosted);
 router.post('/manage/:id/cover', host, writeLimiter, attachmentUpload.single('cover'), m.uploadCover);
+router.post('/manage/:id/challenge-images', host, writeLimiter, attachmentUpload.single('image'), m.uploadChallengeImage);
+router.delete('/manage/:id/challenge-images/:index', host, m.removeChallengeImage);
 
 router.get('/manage/:id/team', host, m.listTeam);
 router.post('/manage/:id/team', host, writeLimiter, validate(schema.organizerSchema), m.addOrganizer);
 router.delete('/manage/:id/team/:userId', host, m.removeOrganizer);
 
 router.get('/manage/:id/guests', door, m.listGuests);
+router.get('/manage/:id/submissions', host, m.listSubmissions);
 router.post('/manage/:id/guests', host, validate(schema.addGuestSchema), m.addGuest);
 router.patch('/manage/:id/guests', host, validate(schema.guestStatusSchema), m.setGuestStatus);
 router.patch('/manage/:id/guests/:guestId', host, validate(schema.editGuestSchema), m.editGuest);
@@ -64,6 +67,8 @@ router.post('/manage/:id/signatures/:signatureId/void', host, m.voidSignature);
 router.use(['/ticket/:token', '/sign/:token', '/stop/:token'], eventLinkLimiter);
 router.post('/stop/:token', p.stopEmails);
 router.get('/ticket/:token', p.showTicket);
+router.post('/ticket/:token/start', writeLimiter, p.startChallenge);
+router.put('/ticket/:token/submission', writeLimiter, validate(schema.submissionSchema), p.saveSubmission);
 router.get('/ticket/:token/qr.png', p.ticketQr);
 router.get('/ticket/:token/event.ics', p.ticketCalendar);
 router.post('/ticket/:token/reply', validate(schema.replySchema), p.replyTicket);

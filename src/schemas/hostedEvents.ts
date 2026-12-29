@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const isoDate = z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Enter a valid date and time');
 const email = z.string().trim().toLowerCase().email('Enter a valid email address').max(200);
+const secureUrl = z.string().trim().url().max(2000).refine((value) => value.startsWith('https://'), 'Use an https link');
 const personName = z.string().trim().min(2, 'Enter a full name').max(100);
 const timezone = z.string().max(60).refine((tz) => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } }, 'Unknown time zone');
 
@@ -16,6 +17,7 @@ const question = z.object({
 export type Question = z.infer<typeof question>;
 
 const eventFields = {
+  kind: z.enum(['event', 'challenge']).default('event'),
   title: z.string().trim().min(3, 'Give it a title (3+ characters)').max(120),
   description: z.string().trim().max(6000),
   starts_at: isoDate,
@@ -28,6 +30,20 @@ const eventFields = {
 export const createHostedEventSchema = z.object({ ...eventFields, description: eventFields.description.default('') });
 export const updateHostedEventSchema = z.object({
   ...eventFields,
+  challenge_brief: z.string().trim().max(12000).nullable(),
+  challenge_rules: z.string().trim().max(8000).nullable(),
+  judging_criteria: z.string().trim().max(8000).nullable(),
+  prizes: z.string().trim().max(5000).nullable(),
+  submission_guide: z.string().trim().max(8000).nullable(),
+  launch_prompt: z.string().trim().max(4000).nullable(),
+  launch_locked: z.boolean(),
+  require_repo: z.boolean(),
+  require_demo: z.boolean(),
+  allow_resubmission: z.boolean(),
+  max_team_size: z.number().int().min(1).max(20),
+  submission_deadline: isoDate.nullable(),
+  submission_mode: z.enum(['internal', 'external']),
+  submission_link: secureUrl.nullable(),
   hide_location: z.boolean(),
   cover_url: z.null(), // set by uploading; this only removes it
   status: z.enum(['draft', 'published', 'cancelled']),
@@ -65,6 +81,16 @@ export const guestStatusSchema = z.object({ ids: z.array(z.string().uuid()).min(
 
 export const replySchema = z.object({ going: z.boolean(), answers });
 export const feedbackSchema = z.object({ rating: z.number().int().min(1).max(5), text: z.string().trim().max(2000).optional() });
+export const submissionSchema = z.object({
+  title: z.string().trim().min(3).max(150),
+  description: z.string().trim().min(20).max(6000),
+  project_url: secureUrl,
+  repo_url: secureUrl.optional(),
+  demo_url: secureUrl.optional(),
+  proof: z.string().trim().min(5).max(3000),
+  teammates: z.array(email).max(19).default([]),
+  launch_code: z.string().trim().max(100).optional(),
+});
 export const checkInSchema = z.object({ code: z.string().trim().max(300).optional(), guest_id: z.string().uuid().optional(), override: z.boolean().default(false) }).refine((v) => v.code || v.guest_id, 'Scan or choose a guest');
 export const organizerSchema = z.object({ email, role: z.enum(['cohost', 'checkin']), listed: z.boolean().default(false) });
 

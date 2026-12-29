@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import type { EventGuest, HostedEvent } from '@prisma/client';
 import { prisma } from '../../db.js';
@@ -15,7 +16,8 @@ const publicShape = (e: HostedEvent, going: number, showPlace = false) => ({
   slug: e.slug, title: e.title, description: e.description, starts_at: e.starts_at, ends_at: e.ends_at, timezone: e.timezone,
   location: e.hide_location && !showPlace ? null : e.location,
   location_hidden: e.hide_location && !showPlace && !!e.location,
-  cover_url: e.cover_url, status: e.status, audience: e.audience, going,
+  cover_url: e.cover_url, status: e.status, audience: e.audience, kind: e.kind, going,
+  ...(e.kind === 'challenge' && { challenge_brief: e.challenge_brief, challenge_images: e.challenge_images, challenge_rules: e.challenge_rules, judging_criteria: e.judging_criteria, prizes: e.prizes, submission_guide: e.submission_guide, submission_deadline: e.submission_deadline, submission_mode: e.submission_mode, launch_locked: e.launch_locked, require_repo: e.require_repo, require_demo: e.require_demo, allow_resubmission: e.allow_resubmission, max_team_size: e.max_team_size, submission_link: showPlace && e.submission_mode === 'external' && e.submission_deadline && e.submission_deadline > new Date() && (!e.launch_locked || e.starts_at <= new Date()) ? e.submission_link : null }),
   spots_left: e.capacity === null ? null : Math.max(0, e.capacity - going),
   is_over: isOver(e), registration_open: e.registration_open && e.status === 'published' && !isOver(e),
   approval_required: e.approval_required, waitlist_enabled: e.waitlist_enabled,
@@ -93,7 +95,7 @@ export const register = async (req: AuthRequest, res: Response): Promise<void> =
 };
 
 const byTicket = async (token: string) => {
-  const g = await prisma.eventGuest.findUnique({ where: { id: readToken('ticket', token) }, include: { event: true, signatures: { include: { document: { select: { title: true, required: true } } } } } });
+  const g = await prisma.eventGuest.findUnique({ where: { id: readToken('ticket', token) }, include: { event: true, submission: true, signatures: { include: { document: { select: { title: true, required: true } } } } } });
   if (!g || g.event.status === 'draft') throw new HttpError(404, 'NOT_FOUND', 'This link is not valid.');
   return g;
 };
@@ -106,10 +108,57 @@ export const showTicket = async (req: Request, res: Response): Promise<void> => 
     // Someone who was invited answers the same questions as everyone else, when they accept.
     questions: g.status === 'invited' ? g.event.questions : [],
     guest: { full_name: g.full_name, status: g.status, code: approved ? g.code : null, checked_in_at: g.checked_in_at, feedback_rating: g.feedback_rating },
+    challenge: g.event.kind === 'challenge' && approved ? { launch_code: g.launched_at ? g.launch_code : null, launched_at: g.launched_at, launch_prompt: g.launched_at ? g.event.launch_prompt : null, submission: g.submission } : null,
     documents: approved
       ? g.signatures.filter((s) => s.status !== 'voided').map((s) => ({ title: s.document.title, required: s.document.required, status: s.status, by_guardian: s.signer_email !== g.email, signer_name: s.signer_name, sign_token: s.signer_email === g.email ? makeToken('sign', s.id) : null }))
       : [],
   });
+};
+
+const challengeGuest = async (token: string) => {
+  const g = await byTicket(token);
+  if (g.event.kind !== 'challenge' || g.event.status !== 'published') throw new HttpError(404, 'NOT_FOUND', 'Challenge not found.');
+  if (g.status !== 'approved') throw new HttpError(403, 'NOT_APPROVED', 'You need an approved place to start or submit.');
+  if (g.event.launch_locked && g.event.starts_at > new Date()) throw new HttpError(409, 'NOT_STARTED', 'The challenge opens at its launch time.');
+  if (!g.event.submission_deadline || g.event.submission_deadline <= new Date()) throw new HttpError(409, 'DEADLINE_PASSED', 'The submission deadline has passed.');
+  if (g.event.audience === 'teenovators' && !(await prisma.user.findFirst({ where: { email: { equals: g.email, mode: 'insensitive' }, email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { id: true } }))) throw new HttpError(403, 'TEENOVATORS_ONLY', 'Use an active Teenovator email.');
+  return g;
+};
+
+export const startChallenge = async (req: Request, res: Response): Promise<void> => {
+  const g = await challengeGuest(String(req.params.token));
+  await prisma.eventGuest.updateMany({ where: { id: g.id, launched_at: null, status: 'approved' }, data: { launch_code: randomBytes(12).toString('hex'), launched_at: new Date() } });
+  const started = await prisma.eventGuest.findUniqueOrThrow({ where: { id: g.id } });
+  res.json({ launch_code: started.launch_code, launched_at: started.launched_at });
+};
+
+export const saveSubmission = async (req: Request, res: Response): Promise<void> => {
+  const g = await challengeGuest(String(req.params.token));
+  if (g.event.submission_mode !== 'internal') throw new HttpError(409, 'EXTERNAL_SUBMISSION', 'Follow the submission link on your challenge page.');
+  const { launch_code, ...b } = req.body as { launch_code?: string; title: string; description: string; project_url: string; repo_url?: string; demo_url?: string; proof: string; teammates: string[] };
+  if (g.event.launch_locked && (!g.launched_at || !g.launch_code || launch_code !== g.launch_code)) throw new HttpError(403, 'LAUNCH_CODE_REQUIRED', 'Start the challenge and enter your launch code.');
+  if (g.event.require_repo && !b.repo_url) throw new HttpError(400, 'REPO_REQUIRED', 'Add a repository link.');
+  if (g.event.require_demo && !b.demo_url) throw new HttpError(400, 'DEMO_REQUIRED', 'Add a demo link.');
+  if (b.teammates.length + 1 > g.event.max_team_size || new Set([g.email, ...b.teammates]).size !== b.teammates.length + 1) throw new HttpError(400, 'TEAM_INVALID', 'Check team size and remove duplicate emails.');
+  if (b.teammates.length) {
+    const registered = await prisma.eventGuest.findMany({ where: { event_id: g.event_id, email: { in: b.teammates }, status: 'approved' }, select: { email: true } });
+    const approved = new Set(registered.map((person) => person.email.toLowerCase()));
+    if (b.teammates.some((email) => !approved.has(email))) throw new HttpError(403, 'TEAM_NOT_APPROVED', 'Every teammate must register and be approved before joining an entry. Places and waitlists apply to everyone.');
+  }
+  if (g.event.audience === 'teenovators' && b.teammates.length) {
+    const members = await prisma.user.findMany({ where: { email: { in: b.teammates, mode: 'insensitive' }, email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { email: true } });
+    const verified = new Set(members.map((m) => m.email.toLowerCase()));
+    if (b.teammates.some((email) => !verified.has(email))) throw new HttpError(403, 'TEAM_NOT_ELIGIBLE', 'Every teammate needs an active Teenovator account.');
+  }
+  const submission = await prisma.$transaction(async (tx) => {
+    await lockEvent(tx, g.event_id);
+    const now = new Date();
+    const current = await tx.eventGuest.findUniqueOrThrow({ where: { id: g.id }, include: { event: true } });
+    if (current.status !== 'approved' || current.event.status !== 'published' || current.event.submission_deadline! <= now || (current.event.launch_locked && current.event.starts_at > now)) throw new HttpError(409, 'SUBMISSION_CLOSED', 'Submissions are closed.');
+    if (!current.event.allow_resubmission && (await tx.challengeSubmission.findUnique({ where: { guest_id: g.id }, select: { id: true } }))) throw new HttpError(409, 'ALREADY_SUBMITTED', 'This challenge allows one final submission.');
+    return tx.challengeSubmission.upsert({ where: { guest_id: g.id }, create: { ...b, guest_id: g.id, event_id: g.event_id }, update: b });
+  });
+  res.json({ submission });
 };
 
 /** The QR code as a picture, so it can sit inside an email. Stops working if the place is given up. */
