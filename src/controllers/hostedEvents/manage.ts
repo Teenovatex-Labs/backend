@@ -54,13 +54,13 @@ export const listManaged = async (req: AuthRequest, res: Response): Promise<void
   const events = await prisma.hostedEvent.findMany({
     where: staff ? {} : { organizers: { some: { user_id: req.userId } } },
     orderBy: { starts_at: 'desc' }, take: 100,
-    select: { id: true, slug: true, title: true, starts_at: true, ends_at: true, timezone: true, status: true, capacity: true, _count: { select: { guests: { where: { status: 'approved' } } } } },
+    select: { id: true, slug: true, title: true, kind: true, starts_at: true, ends_at: true, submission_deadline: true, timezone: true, status: true, capacity: true, _count: { select: { guests: { where: { status: 'approved' } } } } },
   });
   res.json({ can_create: staff, events: events.map(({ _count, ...e }) => ({ ...e, going: _count.guests, is_over: isOver(e) })) });
 };
 
-type EventBody = Partial<Omit<HostedEvent, 'starts_at' | 'ends_at'>> & { starts_at?: string; ends_at?: string | null };
-const dates = (b: EventBody) => ({ ...(b.starts_at !== undefined && { starts_at: new Date(b.starts_at) }), ...(b.ends_at !== undefined && { ends_at: b.ends_at ? new Date(b.ends_at) : null }) });
+type EventBody = Partial<Omit<HostedEvent, 'starts_at' | 'ends_at' | 'submission_deadline'>> & { starts_at?: string; ends_at?: string | null; submission_deadline?: string | null };
+const dates = (b: EventBody) => ({ ...(b.starts_at !== undefined && { starts_at: new Date(b.starts_at) }), ...(b.ends_at !== undefined && { ends_at: b.ends_at ? new Date(b.ends_at) : null }), ...(b.submission_deadline !== undefined && { submission_deadline: b.submission_deadline ? new Date(b.submission_deadline) : null }) });
 const checkOrder = (starts: Date, ends: Date | null) => { if (ends && ends <= starts) throw new HttpError(400, 'VALIDATION_ERROR', 'It has to end after it starts'); };
 const RESERVED = ['manage', 'ticket', 'sign', 'stop'];
 const newSlug = (title: string) => uniqueSlug(slugify(title) || 'event', async (slug) => RESERVED.includes(slug) || !!(await prisma.hostedEvent.findUnique({ where: { slug }, select: { id: true } })));
@@ -69,7 +69,7 @@ export const createHosted = async (req: AuthRequest, res: Response): Promise<voi
   const b = req.body as EventBody & { title: string; description: string; starts_at: string };
   const d = dates(b);
   checkOrder(d.starts_at!, d.ends_at ?? null);
-  const event = await prisma.hostedEvent.create({ data: { title: b.title, description: b.description, location: b.location ?? null, capacity: b.capacity ?? null, audience: b.audience ?? 'global', ...(b.timezone && { timezone: b.timezone }), starts_at: d.starts_at!, ends_at: d.ends_at ?? null, slug: await newSlug(b.title), created_by: req.userId } });
+  const event = await prisma.hostedEvent.create({ data: { title: b.title, description: b.description, kind: b.kind ?? 'event', ...(b.kind === 'challenge' && { feedback_email: false }), location: b.location ?? null, capacity: b.capacity ?? null, audience: b.audience ?? 'global', ...(b.timezone && { timezone: b.timezone }), starts_at: d.starts_at!, ends_at: d.ends_at ?? null, slug: await newSlug(b.title), created_by: req.userId } });
   await audit(req.userId!, 'hosted_event.create', target(event), { title: event.title });
   res.status(201).json(event);
 };
@@ -89,11 +89,22 @@ export const showManaged = async (req: EventRequest, res: Response): Promise<voi
   res.json({ event: { ...e, is_over: isOver(e) }, access: req.access, counts: { approved: 0, pending: 0, waitlisted: 0, invited: 0, declined: 0, cancelled: 0, ...count, checked_in: checkedIn, unsigned }, required_documents: requiredDocs, feedback: { average: feedback._avg.feedback_rating, count: feedback._count } });
 };
 
+export const listSubmissions = async (req: EventRequest, res: Response): Promise<void> => {
+  const rows = await prisma.challengeSubmission.findMany({ where: { event_id: req.event!.id }, orderBy: { updated_at: 'desc' }, include: { guest: { select: { full_name: true, email: true, status: true, launched_at: true } } } });
+  const members = await memberEmails(rows.flatMap((r) => [r.guest.email, ...((r.teammates as string[]) ?? [])]));
+  res.json({ submissions: rows.map((r) => ({ ...r, is_teenovator: members.has(r.guest.email.toLowerCase()), team_members: ((r.teammates as string[]) ?? []).map((email) => ({ email, is_teenovator: members.has(email.toLowerCase()) })) })) });
+};
+
 export const updateHosted = async (req: EventRequest, res: Response): Promise<void> => {
   const e = req.event!;
   const { notify, ...b } = req.body as EventBody & { questions?: Prisma.InputJsonValue; notify?: boolean };
   const d = dates(b);
   const status = b.status ?? e.status;
+  const kind = b.kind ?? e.kind;
+  const deadline = d.submission_deadline === undefined ? e.submission_deadline : d.submission_deadline;
+  if (kind === 'challenge' && status === 'published' && (!deadline || ((b.launch_locked ?? e.launch_locked) && deadline <= (d.starts_at ?? e.starts_at)) || ((b.launch_locked ?? e.launch_locked) && !(b.launch_prompt ?? e.launch_prompt)?.trim()) || !(b.challenge_brief ?? e.challenge_brief)?.trim() || ((b.submission_mode ?? e.submission_mode) === 'external' && !(b.submission_link ?? e.submission_link)))) throw new HttpError(400, 'CHALLENGE_INCOMPLETE', 'Add a brief and deadline. Launch-locked challenges need a prompt and deadline after launch. External submissions need a secure link.');
+  if (e.kind === 'challenge' && b.kind === 'event' && (await prisma.challengeSubmission.count({ where: { event_id: e.id } }))) throw new HttpError(409, 'HAS_SUBMISSIONS', 'This challenge already has submissions. Keep it as a challenge.');
+  if (e.kind === 'event' && b.kind === 'challenge' && e.starts_at <= new Date()) throw new HttpError(409, 'ALREADY_STARTED', 'A started event cannot become a challenge.');
   if (status === 'published' && (b.cover_url === null || !e.cover_url)) throw new HttpError(400, 'COVER_REQUIRED', 'Add a cover image. Every published event needs one.');
   if (status === 'draft' && e.status === 'published' && (await prisma.eventGuest.count({ where: { event_id: e.id } }))) throw new HttpError(409, 'HAS_GUESTS', 'People have already registered. Cancel the event instead, so they are told.');
   if (b.slug && b.slug !== e.slug && (RESERVED.includes(b.slug) || (await prisma.hostedEvent.findUnique({ where: { slug: b.slug }, select: { id: true } })))) throw new HttpError(409, 'LINK_TAKEN', 'That link is already in use. Try another.');
@@ -136,10 +147,41 @@ export const uploadCover = async (req: EventRequest, res: Response): Promise<voi
   res.json({ cover_url });
 };
 
+export const uploadChallengeImage = async (req: EventRequest, res: Response): Promise<void> => {
+  if (req.event!.kind !== 'challenge') throw new HttpError(409, 'NOT_CHALLENGE', 'This is not a challenge.');
+  if (!req.file) throw new HttpError(400, 'NO_FILE', 'Choose an image.');
+  const clean = await cleanImage(req.file.buffer);
+  const url = !config.isProduction && !config.cloudinary.cloudName ? `data:image/webp;base64,${clean.data.toString('base64')}` : await uploadToCloudinary(clean.data, 'events');
+  const images = await prisma.$transaction(async (tx) => {
+    await lockEvent(tx, req.event!.id);
+    const row = await tx.hostedEvent.findUniqueOrThrow({ where: { id: req.event!.id } });
+    const current = row.challenge_images as string[];
+    if (current.length >= 8) throw new HttpError(409, 'IMAGE_LIMIT', 'A challenge can have up to eight extra pictures.');
+    const next = [...current, url];
+    await tx.hostedEvent.update({ where: { id: row.id }, data: { challenge_images: next } });
+    return next;
+  });
+  res.json({ images });
+};
+
+export const removeChallengeImage = async (req: EventRequest, res: Response): Promise<void> => {
+  const index = Number(req.params.index);
+  const images = await prisma.$transaction(async (tx) => {
+    await lockEvent(tx, req.event!.id);
+    const row = await tx.hostedEvent.findUniqueOrThrow({ where: { id: req.event!.id } });
+    const current = row.challenge_images as string[];
+    if (!Number.isInteger(index) || index < 0 || index >= current.length) throw new HttpError(404, 'NOT_FOUND', 'Picture not found.');
+    const next = current.filter((_, i) => i !== index);
+    await tx.hostedEvent.update({ where: { id: row.id }, data: { challenge_images: next } });
+    return next;
+  });
+  res.json({ images });
+};
+
 export const duplicateHosted = async (req: EventRequest, res: Response): Promise<void> => {
   const e = req.event!;
   const { id: _id, slug: _slug, created_at: _c, updated_at: _u, ...rest } = e;
-  const copy = await prisma.hostedEvent.create({ data: { ...rest, questions: rest.questions as Prisma.InputJsonValue, title: `${e.title} (copy)`.slice(0, 120), slug: await newSlug(e.title), status: 'draft', created_by: req.userId } });
+  const copy = await prisma.hostedEvent.create({ data: { ...rest, questions: rest.questions as Prisma.InputJsonValue, challenge_images: rest.challenge_images as Prisma.InputJsonValue, title: `${e.title} (copy)`.slice(0, 120), slug: await newSlug(e.title), status: 'draft', created_by: req.userId } });
   await audit(req.userId!, 'hosted_event.create', target(copy), { copied_from: e.id });
   res.status(201).json(copy);
 };
