@@ -89,6 +89,36 @@ describe('publishing and access', () => {
 });
 
 describe('registration', () => {
+  it('holds new entrants on the waitlist until an organizer accepts them, with status emails', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent({ kind: 'challenge', capacity: 1, waitlist_all: true, waitlist_enabled: false });
+    expect((await request(app).get(`${API}/${e.slug}`)).body.waitlist_all).toBe(true);
+    expect((await register(e.slug, adult('a'))).body.status).toBe('waitlisted');
+    expect((await register(e.slug, adult('b'))).body.status).toBe('waitlisted');
+    const a = await guest('a@example.com');
+    const b = await guest('b@example.com');
+    expect((await mailTo(a.email))[0]!.subject).toMatch(/waitlist/);
+    const change = (id: string, status: string) => request(app).patch(`${API}/manage/${e.id}/guests`).set(admin.auth).send({ ids: [id], status });
+    expect((await change(a.id, 'approved')).status).toBe(200);
+    expect((await change(b.id, 'approved')).body.code).toBe('EVENT_FULL');
+    expect((await change(a.id, 'waitlisted')).status).toBe(200);
+    expect((await guest(a.email)).status).toBe('waitlisted');
+    expect((await guest(b.email)).status).toBe('waitlisted');
+    expect((await change(b.id, 'declined')).status).toBe(200);
+    expect((await mailTo(b.email)).at(-1)!.subject).toMatch(/request/);
+    expect((await mailTo(a.email)).at(-1)!.subject).toMatch(/waitlist/);
+    expect((await register(e.slug, adult('b'))).body.status).toBe('declined');
+    expect((await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ waitlist_all: false, approval_required: true })).status).toBe(200);
+    expect((await register(e.slug, adult('c'))).body.status).toBe('pending');
+  });
+  it('lets organizers choose waitlist or closed once capacity is reached', async () => {
+    const closed = await makeEvent({ capacity: 1, waitlist_enabled: false });
+    expect((await register(closed.slug, adult('first'))).body.status).toBe('approved');
+    expect((await register(closed.slug, adult('second'))).body.code).toBe('EVENT_FULL');
+    const open = await makeEvent({ capacity: 1, waitlist_enabled: true });
+    expect((await register(open.slug, adult('third'))).body.status).toBe('approved');
+    expect((await register(open.slug, adult('fourth'))).body.status).toBe('waitlisted');
+  });
   it('needs a guardian for a minor, and hides names and the venue from the public', async () => {
     const e = await makeEvent();
     expect((await register(e.slug, adult('a', { is_minor: true }))).status).toBe(400);

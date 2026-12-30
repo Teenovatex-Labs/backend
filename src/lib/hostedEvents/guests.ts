@@ -15,12 +15,13 @@ export const isOver = (e: Pick<HostedEvent, 'starts_at' | 'ends_at'> & Partial<P
 export const landingStatus = async (client: Prisma.TransactionClient, e: HostedEvent): Promise<EventGuestStatus | null> => {
   const taken = await client.eventGuest.count({ where: { event_id: e.id, status: 'approved' } });
   if (e.capacity !== null && taken >= e.capacity) return e.waitlist_enabled ? 'waitlisted' : null;
+  if (e.waitlist_all) return 'waitlisted';
   return e.approval_required ? 'pending' : 'approved';
 };
 
 /** Fills free places from the waitlist, longest wait first. Events that need approval are left to the organizers. */
 export const promoteWaitlist = async (tx: Prisma.TransactionClient, e: HostedEvent): Promise<EventGuest[]> => {
-  if (e.approval_required || !e.waitlist_enabled || e.status !== 'published' || isOver(e)) return [];
+  if (e.approval_required || e.waitlist_all || !e.waitlist_enabled || e.status !== 'published' || isOver(e)) return [];
   const taken = await tx.eventGuest.count({ where: { event_id: e.id, status: 'approved' } });
   const room = e.capacity === null ? 1000 : e.capacity - taken;
   if (room <= 0) return [];
@@ -32,7 +33,7 @@ export const promoteWaitlist = async (tx: Prisma.TransactionClient, e: HostedEve
 const COPY: Record<EventGuestStatus, (e: HostedEvent) => { subject: string; heading: string; body: string; cta: string }> = {
   approved: (e) => ({ subject: `You're in: ${e.title}`, heading: "You're in.", body: e.kind === 'challenge' ? `${e.title}\nLaunch: ${eventWhen(e)}\n\nYour private challenge workspace is on your ticket page. ${e.launch_locked ? 'Open it at launch to reveal your prompt and personal code.' : 'Earlier work is welcome; you can submit before the deadline.'}` : `${e.title}\n${eventWhen(e)}\n\nShow this QR code at the door. Your ticket page has it too, with anything you still need to sign.`, cta: 'Open your ticket' }),
   pending: (e) => ({ subject: `We got your request: ${e.title}`, heading: 'Request received.', body: `The organizers of ${e.title} review every request. We'll email you as soon as they decide.`, cta: 'See your request' }),
-  waitlisted: (e) => ({ subject: `You're on the waitlist: ${e.title}`, heading: "You're on the waitlist.", body: `${e.title} is full right now. If a place opens up it goes to the waitlist in order, and we'll email you.`, cta: 'See your place' }),
+  waitlisted: (e) => ({ subject: `You're on the waitlist: ${e.title}`, heading: "You're on the waitlist.", body: `You are on the waitlist for ${e.title}. This is not a confirmed place yet. If you are accepted, we will email you a confirmation and your ticket.`, cta: 'Check your status' }),
   invited: (e) => ({ subject: `You're invited: ${e.title}`, heading: "You're invited.", body: `${e.title}\n${eventWhen(e)}\n\nLet us know if you can make it.`, cta: 'Reply to the invitation' }),
   declined: (e) => ({ subject: `About your request: ${e.title}`, heading: 'Not this time.', body: `We can't offer you a place at ${e.title}. Thank you for asking, and we hope to see you at another one.`, cta: 'See details' }),
   cancelled: (e) => ({ subject: `Your place is cancelled: ${e.title}`, heading: 'Your place is cancelled.', body: `You're no longer on the list for ${e.title}.`, cta: 'See details' }),

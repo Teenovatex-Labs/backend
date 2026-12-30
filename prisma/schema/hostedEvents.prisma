@@ -92,6 +92,8 @@ model HostedEvent {
   // Public events welcome everyone; restricted events accept active TeenovateX members only.
   audience           String            @default("global")
   approval_required  Boolean           @default(false)
+  // Hold every new registration for an organizer to release, even while seats remain.
+  waitlist_all       Boolean           @default(false)
   waitlist_enabled   Boolean           @default(true)
   // [{ id, label, type: text|select|checkbox, required, options? }]
   questions          Json              @default("[]")

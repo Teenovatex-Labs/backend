@@ -117,8 +117,11 @@ export const updateHosted = async (req: EventRequest, res: Response): Promise<vo
   const { event, promoted } = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
     const event = await tx.hostedEvent.update({ where: { id: e.id }, data: { ...(b as object), ...d } });
-    // More room, or no more approval, may let people in from the waitlist.
-    return { event, promoted: await promoteWaitlist(tx, event) };
+    // Changing the default from waitlist-first only affects future registrations.
+    // A larger room or removal of manual review can release the ordinary capacity waitlist.
+    const moreRoom = e.capacity !== null && (event.capacity === null || event.capacity > e.capacity);
+    const reviewEnded = e.approval_required && !event.approval_required;
+    return { event, promoted: !e.waitlist_all && (moreRoom || reviewEnded) ? await promoteWaitlist(tx, event) : [] };
   });
   await announceStatus(event, promoted);
   if (event.status === 'cancelled' && e.status === 'published') {
@@ -310,6 +313,10 @@ export const setGuestStatus = async (req: EventRequest, res: Response): Promise<
   const { changed, promoted } = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
     const rows = await tx.eventGuest.findMany({ where: { event_id: e.id, id: { in: ids }, status: { not: status } } });
+    if (status === 'approved' && e.capacity !== null) {
+      const taken = await tx.eventGuest.count({ where: { event_id: e.id, status: 'approved' } });
+      if (taken + rows.length > e.capacity) throw new HttpError(409, 'EVENT_FULL', `Only ${Math.max(0, e.capacity - taken)} places remain. Move guests to the waitlist or raise the capacity first.`);
+    }
     if (e.audience === 'teenovators' && (status === 'approved' || status === 'waitlisted')) {
       const members = await tx.user.findMany({ where: { OR: rows.map((g) => ({ email: { equals: g.email, mode: 'insensitive' as const } })), email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { email: true } });
       const allowed = new Set(members.map((u) => u.email.toLowerCase()));
