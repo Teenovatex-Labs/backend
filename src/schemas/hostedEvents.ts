@@ -50,6 +50,7 @@ export const updateHostedEventSchema = z.object({
   listed: z.boolean(),
   registration_open: z.boolean(),
   approval_required: z.boolean(),
+  waitlist_all: z.boolean(),
   waitlist_enabled: z.boolean(),
   questions: z.array(question).max(30).refine((qs) => new Set(qs.map((q) => q.id)).size === qs.length, 'Two questions share an id'),
   auto_reminders: z.boolean(),
