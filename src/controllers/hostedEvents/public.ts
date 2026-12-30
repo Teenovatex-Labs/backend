@@ -20,7 +20,7 @@ const publicShape = (e: HostedEvent, going: number, showPlace = false) => ({
   ...(e.kind === 'challenge' && { challenge_brief: e.challenge_brief, challenge_images: e.challenge_images, challenge_rules: e.challenge_rules, judging_criteria: e.judging_criteria, prizes: e.prizes, submission_guide: e.submission_guide, submission_deadline: e.submission_deadline, submission_mode: e.submission_mode, launch_locked: e.launch_locked, require_repo: e.require_repo, require_demo: e.require_demo, allow_resubmission: e.allow_resubmission, max_team_size: e.max_team_size, submission_link: showPlace && e.submission_mode === 'external' && e.submission_deadline && e.submission_deadline > new Date() && (!e.launch_locked || e.starts_at <= new Date()) ? e.submission_link : null }),
   spots_left: e.capacity === null ? null : Math.max(0, e.capacity - going),
   is_over: isOver(e), registration_open: e.registration_open && e.status === 'published' && !isOver(e),
-  approval_required: e.approval_required, waitlist_enabled: e.waitlist_enabled,
+  approval_required: e.approval_required, waitlist_all: e.waitlist_all, waitlist_enabled: e.waitlist_enabled,
 });
 /** "Ada O." First name and an initial, and only for guests who agreed to it. */
 const publicName = (full: string) => { const [first = '', ...rest] = full.trim().split(/\s+/); const last = rest.at(-1); return last ? `${first} ${last[0]!.toUpperCase()}.` : first; };
@@ -77,7 +77,7 @@ export const register = async (req: AuthRequest, res: Response): Promise<void> =
     const status = await landingStatus(tx, e);
     const existing = await tx.eventGuest.findUnique({ where: { event_id_email: { event_id: e.id, email: b.email } } });
     // A place someone gave up can be asked for again; a refusal by the organizers stands.
-    if (existing && existing.status !== 'cancelled') return { status, existing };
+    if (existing && existing.status !== 'cancelled') return { status: existing.status, existing };
     if (!status) return { status, existing: null };
     const data = { full_name: b.full_name, is_minor: b.is_minor, guardian_name: b.is_minor ? b.guardian_name! : null, guardian_email: b.is_minor ? b.guardian_email! : null, answers, show_name: b.show_name, status, ...(req.userId && { user_id: req.userId }) };
     const guest = existing
@@ -200,7 +200,7 @@ export const replyTicket = async (req: Request, res: Response): Promise<void> =>
         if (!member) throw new HttpError(403, 'TEENOVATORS_ONLY', 'This event is for active Teenovators. Use the email on your TeenovateX account.');
       }
       // An invitation skips approval, but not a full room.
-      const landing = await landingStatus(tx, { ...e, approval_required: false });
+      const landing = await landingStatus(tx, { ...e, approval_required: false, waitlist_all: false });
       if (!landing) throw new HttpError(409, 'EVENT_FULL', 'This event is full.');
       return { changed: await tx.eventGuest.update({ where: { id: g.id }, data: { status: landing, answers } }), promoted: [] as EventGuest[] };
     }
