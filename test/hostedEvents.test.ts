@@ -111,6 +111,14 @@ describe('registration', () => {
     expect((await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ waitlist_all: false, approval_required: true })).status).toBe(200);
     expect((await register(e.slug, adult('c'))).body.status).toBe('pending');
   });
+  it('lets organizers choose waitlist or closed once capacity is reached', async () => {
+    const closed = await makeEvent({ capacity: 1, waitlist_enabled: false });
+    expect((await register(closed.slug, adult('first'))).body.status).toBe('approved');
+    expect((await register(closed.slug, adult('second'))).body.code).toBe('EVENT_FULL');
+    const open = await makeEvent({ capacity: 1, waitlist_enabled: true });
+    expect((await register(open.slug, adult('third'))).body.status).toBe('approved');
+    expect((await register(open.slug, adult('fourth'))).body.status).toBe('waitlisted');
+  });
   it('needs a guardian for a minor, and hides names and the venue from the public', async () => {
     const e = await makeEvent();
     expect((await register(e.slug, adult('a', { is_minor: true }))).status).toBe(400);
