@@ -13,9 +13,9 @@ export const isOver = (e: Pick<HostedEvent, 'starts_at' | 'ends_at'> & Partial<P
 
 /** Where someone registering right now would land. Null when there is no room and no waitlist. */
 export const landingStatus = async (client: Prisma.TransactionClient, e: HostedEvent): Promise<EventGuestStatus | null> => {
-  if (e.waitlist_all) return 'waitlisted';
   const taken = await client.eventGuest.count({ where: { event_id: e.id, status: 'approved' } });
   if (e.capacity !== null && taken >= e.capacity) return e.waitlist_enabled ? 'waitlisted' : null;
+  if (e.waitlist_all) return 'waitlisted';
   return e.approval_required ? 'pending' : 'approved';
 };
 
