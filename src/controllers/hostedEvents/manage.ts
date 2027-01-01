@@ -102,7 +102,13 @@ export const updateHosted = async (req: EventRequest, res: Response): Promise<vo
   const status = b.status ?? e.status;
   const kind = b.kind ?? e.kind;
   const deadline = d.submission_deadline === undefined ? e.submission_deadline : d.submission_deadline;
-  if (kind === 'challenge' && status === 'published' && (!deadline || ((b.launch_locked ?? e.launch_locked) && deadline <= (d.starts_at ?? e.starts_at)) || ((b.launch_locked ?? e.launch_locked) && !(b.launch_prompt ?? e.launch_prompt)?.trim()) || !(b.challenge_brief ?? e.challenge_brief)?.trim() || ((b.submission_mode ?? e.submission_mode) === 'external' && !(b.submission_link ?? e.submission_link)))) throw new HttpError(400, 'CHALLENGE_INCOMPLETE', 'Add a brief and deadline. Launch-locked challenges need a prompt and deadline after launch. External submissions need a secure link.');
+  // Explicit null clears a value. Only absent fields inherit the previous value.
+  const next = { ...e, ...b };
+  if (kind === 'challenge' && status === 'published' && (
+    !deadline || !next.challenge_brief?.trim()
+    || (next.launch_locked && (deadline <= (d.starts_at ?? e.starts_at) || !next.launch_prompt?.trim()))
+    || (next.submission_mode === 'external' && !next.submission_link)
+  )) throw new HttpError(400, 'CHALLENGE_INCOMPLETE', 'Add a brief and deadline. Launch-locked challenges need a prompt and deadline after launch. External submissions need a secure link.');
   if (e.kind === 'challenge' && b.kind === 'event' && (await prisma.challengeSubmission.count({ where: { event_id: e.id } }))) throw new HttpError(409, 'HAS_SUBMISSIONS', 'This challenge already has submissions. Keep it as a challenge.');
   const converting = e.kind === 'event' && kind === 'challenge';
   const checkConversion = (now: number) => {
@@ -117,11 +123,6 @@ export const updateHosted = async (req: EventRequest, res: Response): Promise<vo
   if (status === 'published' && (b.cover_url === null || !e.cover_url)) throw new HttpError(400, 'COVER_REQUIRED', 'Add a cover image. Every published event needs one.');
   if (status === 'draft' && e.status === 'published' && (await prisma.eventGuest.count({ where: { event_id: e.id } }))) throw new HttpError(409, 'HAS_GUESTS', 'People have already registered. Cancel the event instead, so they are told.');
   if (b.slug && b.slug !== e.slug && (RESERVED.includes(b.slug) || (await prisma.hostedEvent.findUnique({ where: { slug: b.slug }, select: { id: true } })))) throw new HttpError(409, 'LINK_TAKEN', 'That link is already in use. Try another.');
-  if (b.audience === 'teenovators' && e.audience !== 'teenovators') {
-    const guests = await prisma.eventGuest.findMany({ where: { event_id: e.id, status: { in: ['approved', 'pending', 'waitlisted', 'invited'] } }, select: { email: true } });
-    const members = await memberEmails(guests.map((g) => g.email));
-    if (guests.some((g) => !members.has(g.email.toLowerCase()))) throw new HttpError(409, 'OUTSIDE_GUESTS', 'Some current guests are not Teenovators. Resolve those registrations before restricting this event.');
-  }
   checkOrder(d.starts_at ?? e.starts_at, d.ends_at === undefined ? e.ends_at : d.ends_at);
   const { event, promoted } = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
@@ -131,6 +132,11 @@ export const updateHosted = async (req: EventRequest, res: Response): Promise<vo
       if (current.updated_at.getTime() !== e.updated_at.getTime() || current.kind !== 'event') {
         throw new HttpError(409, 'STALE_CONVERSION', 'Reload the event and review the conversion again.');
       }
+    }
+    if (b.audience === 'teenovators' && e.audience !== 'teenovators') {
+      const guests = await tx.eventGuest.findMany({ where: { event_id: e.id, status: { in: ['approved', 'pending', 'waitlisted', 'invited'] } }, select: { email: true } });
+      const members = await memberEmails(guests.map((g) => g.email), tx);
+      if (guests.some((g) => !members.has(g.email.toLowerCase()))) throw new HttpError(409, 'OUTSIDE_GUESTS', 'Some current guests are not Teenovators. Resolve those registrations before restricting this event.');
     }
     const event = await tx.hostedEvent.update({ where: { id: e.id }, data: { ...(b as object), ...d } });
     // Changing the default from waitlist-first only affects future registrations.
@@ -246,7 +252,7 @@ export const removeOrganizer = async (req: EventRequest, res: Response): Promise
 // --- guests ---------------------------------------------------------------------------------
 
 /** Match current, verified active accounts by email; guests never need to sign in. */
-const memberEmails = async (emails: string[]) => new Set((emails.length ? await prisma.user.findMany({
+const memberEmails = async (emails: string[], db: Pick<Prisma.TransactionClient, 'user'> = prisma) => new Set((emails.length ? await db.user.findMany({
   where: { OR: emails.map((email) => ({ email: { equals: email, mode: 'insensitive' as const } })), email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { email: true },
 }) : []).map((u) => u.email.toLowerCase()));
 

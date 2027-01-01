@@ -216,6 +216,10 @@ describe('challenges', () => {
     expect((await patch({ confirm_live_conversion: true, starts_at: at(1) })).body.code).toBe('INVALID_CONVERSION');
     expect((await patch({ confirm_live_conversion: true, audience: 'teenovators' })).body.code).toBe('OUTSIDE_GUESTS');
     expect((await patch({ confirm_live_conversion: true })).status).toBe(200);
+    for (const change of [{ challenge_brief: null }, { launch_locked: true, launch_prompt: null }, { submission_deadline: null }]) {
+      const result = await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send(change);
+      expect(result.body.code).toBe('CHALLENGE_INCOMPLETE');
+    }
     const url = `${API}/ticket/${makeToken('ticket', g.id)}`;
     expect((await request(app).post(`${url}/start`)).status).toBe(200);
     expect((await request(app).get(url)).body.challenge.launch_prompt).toBe('Use a clock');
