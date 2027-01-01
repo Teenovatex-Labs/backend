@@ -10,22 +10,27 @@ import { resetDb } from './helpers.js';
 beforeEach(resetDb);
 afterAll(() => prisma.$disconnect());
 
-// What moderators and admins could do on main before the permissions map existed.
+// Keep expectations independent of the runtime role map.
 const STAFF: Permission[] = [
   'staff.access', 'moderation.read', 'reports.read', 'reports.resolve', 'users.read', 'users.suspend', 'audit.read',
-  'attachments.review', 'events.manage', 'announcements.manage', 'learn.manage', 'analytics.read',
+  'attachments.review', 'events.manage', 'announcements.manage', 'learn.manage', 'analytics.read', 'tutor.classes.read',
 ];
-const ADMIN_ONLY: Permission[] = [
+const ADMIN_EXTRA: Permission[] = [
   'users.set_role', 'settings.manage', 'applications.review', 'applications.window', 'membership.manage',
-  'points.manage', 'badges.manage', 'badges.award', 'challenges.manage', 'challenges.judge', 'pairing.manage',
+  'points.manage', 'badges.manage', 'badges.award', 'challenges.manage', 'challenges.judge', 'pairing.manage', 'access.manage', 'partner.read', 'tutor.classes.manage',
 ];
 
 describe('can(role, permission)', () => {
   const roles: Role[] = ['member', 'mentor', 'moderator', 'admin', 'tutor', 'partner'];
-  const all = [...STAFF, ...ADMIN_ONLY];
+  const all = [...STAFF, ...ADMIN_EXTRA];
+  const grants: Record<Role, Permission[]> = {
+    member: [], mentor: [], moderator: STAFF, admin: all,
+    tutor: ['tutor.classes.read', 'tutor.classes.manage'],
+    partner: ['partner.read'],
+  };
 
   it.each(roles)('gives %s exactly the expected permissions', (role) => {
-    const expected = role === 'admin' ? all : role === 'moderator' ? STAFF : [];
+    const expected = grants[role];
     for (const p of all) expect(can(role, p), `${role} / ${p}`).toBe(expected.includes(p));
     expect([...permissionsFor(role)].sort()).toEqual([...expected].sort());
   });

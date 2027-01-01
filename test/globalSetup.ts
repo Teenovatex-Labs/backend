@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,14 @@ export default async function setup() {
 
   return async () => {
     await pg.stop();
+    // After cleanup, remove the embedded database's exit hooks. Its
+    // beforeExit forces exit(0) on failed tests, and its synchronous exit
+    // handler calls an async callback without a completion function.
+    const requireFromPg = createRequire(createRequire(import.meta.url).resolve('embedded-postgres'));
+    const hooks = requireFromPg('async-exit-hook');
+    for (const event of ['beforeExit', 'exit']) {
+      if (hooks.hookedEvents().includes(event)) hooks.unhookEvent(event);
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   };
 }
