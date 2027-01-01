@@ -12,12 +12,12 @@ import type { AuthRequest } from '../../middleware/auth.js';
 import { cleanAnswers } from '../../lib/hostedEvents/questions.js';
 import { rememberPerson } from '../../lib/hostedEvents/people.js';
 
-const publicShape = (e: HostedEvent, going: number, showPlace = false) => ({
+const publicShape = (e: HostedEvent, going: number, showPlace = false, workspace = false) => ({
   slug: e.slug, title: e.title, description: e.description, starts_at: e.starts_at, ends_at: e.ends_at, timezone: e.timezone,
   location: e.hide_location && !showPlace ? null : e.location,
   location_hidden: e.hide_location && !showPlace && !!e.location,
   cover_url: e.cover_url, status: e.status, audience: e.audience, kind: e.kind, going,
-  ...(e.kind === 'challenge' && { challenge_brief: e.challenge_brief, challenge_images: e.challenge_images, challenge_rules: e.challenge_rules, judging_criteria: e.judging_criteria, prizes: e.prizes, submission_guide: e.submission_guide, submission_deadline: e.submission_deadline, submission_mode: e.submission_mode, launch_locked: e.launch_locked, require_repo: e.require_repo, require_demo: e.require_demo, allow_resubmission: e.allow_resubmission, max_team_size: e.max_team_size, submission_link: showPlace && e.submission_mode === 'external' && e.submission_deadline && e.submission_deadline > new Date() && (!e.launch_locked || e.starts_at <= new Date()) ? e.submission_link : null }),
+  ...(e.kind === 'challenge' && { challenge_brief: e.challenge_brief, challenge_images: e.challenge_images, challenge_rules: e.challenge_rules, judging_criteria: e.judging_criteria, prizes: e.prizes, submission_guide: e.submission_guide, submission_deadline: e.submission_deadline, submission_mode: e.submission_mode, launch_locked: e.launch_locked, require_repo: e.require_repo, require_demo: e.require_demo, allow_resubmission: e.allow_resubmission, max_team_size: e.max_team_size, submission_link: workspace && e.submission_mode === 'external' && e.submission_deadline && e.submission_deadline > new Date() && (!e.launch_locked || e.starts_at <= new Date()) ? e.submission_link : null }),
   spots_left: e.capacity === null ? null : Math.max(0, e.capacity - going),
   is_over: isOver(e), registration_open: e.registration_open && e.status === 'published' && !isOver(e),
   approval_required: e.approval_required, waitlist_all: e.waitlist_all, waitlist_enabled: e.waitlist_enabled,
@@ -100,15 +100,19 @@ const byTicket = async (token: string) => {
   return g;
 };
 
+const eligibleForChallenge = async (g: Awaited<ReturnType<typeof byTicket>>) =>
+  g.event.audience !== 'teenovators' || !!(await prisma.user.findFirst({ where: { email: { equals: g.email, mode: 'insensitive' }, email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { id: true } }));
+
 export const showTicket = async (req: Request, res: Response): Promise<void> => {
   const g = await byTicket(String(req.params.token));
   const approved = g.status === 'approved';
+  const workspace = approved && g.event.kind === 'challenge' && g.event.status === 'published' && await eligibleForChallenge(g);
   res.json({
-    event: publicShape(g.event, await going(g.event_id), approved),
+    event: publicShape(g.event, await going(g.event_id), approved, workspace),
     // Someone who was invited answers the same questions as everyone else, when they accept.
     questions: g.status === 'invited' ? g.event.questions : [],
     guest: { full_name: g.full_name, status: g.status, code: approved ? g.code : null, checked_in_at: g.checked_in_at, feedback_rating: g.feedback_rating },
-    challenge: g.event.kind === 'challenge' && approved ? { launch_code: g.launched_at ? g.launch_code : null, launched_at: g.launched_at, launch_prompt: g.launched_at ? g.event.launch_prompt : null, submission: g.submission } : null,
+    challenge: workspace ? { launch_code: g.launched_at ? g.launch_code : null, launched_at: g.launched_at, launch_prompt: g.launched_at ? g.event.launch_prompt : null, submission: g.submission } : null,
     documents: approved
       ? g.signatures.filter((s) => s.status !== 'voided').map((s) => ({ title: s.document.title, required: s.document.required, status: s.status, by_guardian: s.signer_email !== g.email, signer_name: s.signer_name, sign_token: s.signer_email === g.email ? makeToken('sign', s.id) : null }))
       : [],
@@ -121,7 +125,7 @@ const challengeGuest = async (token: string) => {
   if (g.status !== 'approved') throw new HttpError(403, 'NOT_APPROVED', 'You need an approved place to start or submit.');
   if (g.event.launch_locked && g.event.starts_at > new Date()) throw new HttpError(409, 'NOT_STARTED', 'The challenge opens at its launch time.');
   if (!g.event.submission_deadline || g.event.submission_deadline <= new Date()) throw new HttpError(409, 'DEADLINE_PASSED', 'The submission deadline has passed.');
-  if (g.event.audience === 'teenovators' && !(await prisma.user.findFirst({ where: { email: { equals: g.email, mode: 'insensitive' }, email_verified: true, membership_status: { in: ['active', 'onboarding'] } }, select: { id: true } }))) throw new HttpError(403, 'TEENOVATORS_ONLY', 'Use an active Teenovator email.');
+  if (!(await eligibleForChallenge(g))) throw new HttpError(403, 'TEENOVATORS_ONLY', 'Use an active Teenovator email.');
   return g;
 };
 

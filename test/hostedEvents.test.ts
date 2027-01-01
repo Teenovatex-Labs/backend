@@ -225,6 +225,21 @@ describe('challenges', () => {
     expect((await request(app).get(url)).body.challenge.launch_prompt).toBe('Use a clock');
   });
 
+  it('keeps the ticket but closes private challenge access when membership lapses', async () => {
+    const member = await makeUser();
+    const link = 'https://example.com/submit';
+    const e = await makeEvent({ kind: 'challenge', audience: 'teenovators', launch_locked: false, submission_mode: 'external', submission_link: link, submission_deadline: at(4), starts_at: at(1) });
+    await register(e.slug, adult('entrant', { email: member.user.email }));
+    const g = await guest(member.user.email);
+    const url = `${API}/ticket/${makeToken('ticket', g.id)}`;
+    expect((await request(app).get(url)).body.event.submission_link).toBe(link);
+    await prisma.user.update({ where: { id: member.user.id }, data: { membership_status: 'inactive' } });
+    const ticket = (await request(app).get(url)).body;
+    expect(ticket.guest.status).toBe('approved');
+    expect(ticket.event.submission_link).toBeNull();
+    expect(ticket.challenge).toBeNull();
+  });
+
   const entry = { title: 'My project', description: 'A thoughtful project built for the challenge.', project_url: 'https://example.com/project', proof: 'I used the release prompt in the demo.', teammates: [] };
 
   it('keeps a locked prompt private until launch and accepts edits only before the deadline', async () => {
