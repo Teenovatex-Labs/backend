@@ -97,14 +97,23 @@ export const listSubmissions = async (req: EventRequest, res: Response): Promise
 
 export const updateHosted = async (req: EventRequest, res: Response): Promise<void> => {
   const e = req.event!;
-  const { notify, ...b } = req.body as EventBody & { questions?: Prisma.InputJsonValue; notify?: boolean };
+  const { notify, confirm_live_conversion, ...b } = req.body as EventBody & { questions?: Prisma.InputJsonValue; notify?: boolean; confirm_live_conversion?: boolean };
   const d = dates(b);
   const status = b.status ?? e.status;
   const kind = b.kind ?? e.kind;
   const deadline = d.submission_deadline === undefined ? e.submission_deadline : d.submission_deadline;
   if (kind === 'challenge' && status === 'published' && (!deadline || ((b.launch_locked ?? e.launch_locked) && deadline <= (d.starts_at ?? e.starts_at)) || ((b.launch_locked ?? e.launch_locked) && !(b.launch_prompt ?? e.launch_prompt)?.trim()) || !(b.challenge_brief ?? e.challenge_brief)?.trim() || ((b.submission_mode ?? e.submission_mode) === 'external' && !(b.submission_link ?? e.submission_link)))) throw new HttpError(400, 'CHALLENGE_INCOMPLETE', 'Add a brief and deadline. Launch-locked challenges need a prompt and deadline after launch. External submissions need a secure link.');
   if (e.kind === 'challenge' && b.kind === 'event' && (await prisma.challengeSubmission.count({ where: { event_id: e.id } }))) throw new HttpError(409, 'HAS_SUBMISSIONS', 'This challenge already has submissions. Keep it as a challenge.');
-  if (e.kind === 'event' && b.kind === 'challenge' && e.starts_at <= new Date()) throw new HttpError(409, 'ALREADY_STARTED', 'A started event cannot become a challenge.');
+  const converting = e.kind === 'event' && kind === 'challenge';
+  const checkConversion = (now: number) => {
+    if (!converting || e.starts_at.getTime() > now) return;
+    if (!confirm_live_conversion || req.access !== 'staff') throw new HttpError(409, 'ALREADY_STARTED', 'Staff must confirm a live conversion in Details.');
+    if (e.status !== 'published' || status !== 'published' || isOver(e, now) || !deadline || deadline.getTime() <= now
+      || (d.starts_at && d.starts_at.getTime() !== e.starts_at.getTime()) || (b.slug && b.slug !== e.slug)) {
+      throw new HttpError(409, 'INVALID_CONVERSION', 'Keep the original launch and link. Only ongoing published events with a future deadline can convert.');
+    }
+  };
+  checkConversion(Date.now());
   if (status === 'published' && (b.cover_url === null || !e.cover_url)) throw new HttpError(400, 'COVER_REQUIRED', 'Add a cover image. Every published event needs one.');
   if (status === 'draft' && e.status === 'published' && (await prisma.eventGuest.count({ where: { event_id: e.id } }))) throw new HttpError(409, 'HAS_GUESTS', 'People have already registered. Cancel the event instead, so they are told.');
   if (b.slug && b.slug !== e.slug && (RESERVED.includes(b.slug) || (await prisma.hostedEvent.findUnique({ where: { slug: b.slug }, select: { id: true } })))) throw new HttpError(409, 'LINK_TAKEN', 'That link is already in use. Try another.');
@@ -116,6 +125,13 @@ export const updateHosted = async (req: EventRequest, res: Response): Promise<vo
   checkOrder(d.starts_at ?? e.starts_at, d.ends_at === undefined ? e.ends_at : d.ends_at);
   const { event, promoted } = await prisma.$transaction(async (tx) => {
     await lockEvent(tx, e.id);
+    if (converting) {
+      const current = await tx.hostedEvent.findUniqueOrThrow({ where: { id: e.id } });
+      checkConversion(Date.now());
+      if (current.updated_at.getTime() !== e.updated_at.getTime() || current.kind !== 'event') {
+        throw new HttpError(409, 'STALE_CONVERSION', 'Reload the event and review the conversion again.');
+      }
+    }
     const event = await tx.hostedEvent.update({ where: { id: e.id }, data: { ...(b as object), ...d } });
     // Changing the default from waitlist-first only affects future registrations.
     // A larger room or removal of manual review can release the ordinary capacity waitlist.
@@ -137,7 +153,7 @@ export const updateHosted = async (req: EventRequest, res: Response): Promise<vo
     const lines = [moved && `New time: ${eventWhen(event)}`, relocated && `New place: ${event.location ?? 'to be announced'}`].filter(Boolean).join('\n');
     await queueMail(guests.map((g) => ({ event_id: e.id, to: g.email, subject: `Updated: ${e.title}`, dedupe_key: `changed:${g.id}:${event.updated_at.getTime()}`, html: renderEventEmail({ heading: 'The plan has changed.', body: `Hi ${firstName(g.full_name)},\n\n${event.title} has been updated.\n\n${lines}\n\nYour ticket still works. If you can no longer make it, you can give up your place from your ticket.`, cta: { label: 'Open your ticket', href: ticketUrl(g.id) } }) })));
   }
-  await audit(req.userId!, 'hosted_event.update', target(e), { fields: Object.keys(b), ...(b.status && { status: b.status }) });
+  await audit(req.userId!, 'hosted_event.update', target(e), { fields: Object.keys(b), ...(converting && { previous_kind: e.kind, kind, live_confirmation: !!confirm_live_conversion }), ...(b.status && { status: b.status }) });
   res.json(event);
 };
 
