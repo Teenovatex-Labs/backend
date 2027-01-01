@@ -91,7 +91,7 @@ describe('publishing and access', () => {
 describe('registration', () => {
   it('holds new entrants on the waitlist until an organizer accepts them, with status emails', async () => {
     const admin = await makeUser({ role: 'admin' });
-    const e = await makeEvent({ kind: 'challenge', capacity: 1, waitlist_all: true, waitlist_enabled: false });
+    const e = await makeEvent({ kind: 'challenge', submission_deadline: at(300), challenge_brief: 'Build a prototype', launch_prompt: 'Include a clock', capacity: 1, waitlist_all: true, waitlist_enabled: false });
     expect((await request(app).get(`${API}/${e.slug}`)).body.waitlist_all).toBe(true);
     expect((await register(e.slug, adult('a'))).body.status).toBe('waitlisted');
     expect((await register(e.slug, adult('b'))).body.status).toBe('waitlisted');
@@ -205,6 +205,41 @@ describe('event audience', () => {
 });
 
 describe('challenges', () => {
+  it('requires staff confirmation, keeps the launch and preserves the original ticket', async () => {
+    const admin = await makeUser({ role: 'admin' });
+    const e = await makeEvent({ starts_at: at(-1), ends_at: at(2) });
+    await register(e.slug, adult('live'));
+    const g = await guest('live@example.com');
+    const data = { kind: 'challenge', challenge_brief: 'Build something', launch_prompt: 'Use a clock', submission_deadline: at(2) };
+    const patch = (extra: object) => request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send({ ...data, ...extra });
+    expect((await patch({})).body.code).toBe('ALREADY_STARTED');
+    expect((await patch({ confirm_live_conversion: true, starts_at: at(1) })).body.code).toBe('INVALID_CONVERSION');
+    expect((await patch({ confirm_live_conversion: true, audience: 'teenovators' })).body.code).toBe('OUTSIDE_GUESTS');
+    expect((await patch({ confirm_live_conversion: true })).status).toBe(200);
+    for (const change of [{ challenge_brief: null }, { launch_locked: true, launch_prompt: null }, { submission_deadline: null }]) {
+      const result = await request(app).patch(`${API}/manage/${e.id}`).set(admin.auth).send(change);
+      expect(result.body.code).toBe('CHALLENGE_INCOMPLETE');
+    }
+    const url = `${API}/ticket/${makeToken('ticket', g.id)}`;
+    expect((await request(app).post(`${url}/start`)).status).toBe(200);
+    expect((await request(app).get(url)).body.challenge.launch_prompt).toBe('Use a clock');
+  });
+
+  it('keeps the ticket but closes private challenge access when membership lapses', async () => {
+    const member = await makeUser();
+    const link = 'https://example.com/submit';
+    const e = await makeEvent({ kind: 'challenge', audience: 'teenovators', launch_locked: false, submission_mode: 'external', submission_link: link, submission_deadline: at(4), starts_at: at(1) });
+    await register(e.slug, adult('entrant', { email: member.user.email }));
+    const g = await guest(member.user.email);
+    const url = `${API}/ticket/${makeToken('ticket', g.id)}`;
+    expect((await request(app).get(url)).body.event.submission_link).toBe(link);
+    await prisma.user.update({ where: { id: member.user.id }, data: { membership_status: 'inactive' } });
+    const ticket = (await request(app).get(url)).body;
+    expect(ticket.guest.status).toBe('approved');
+    expect(ticket.event.submission_link).toBeNull();
+    expect(ticket.challenge).toBeNull();
+  });
+
   const entry = { title: 'My project', description: 'A thoughtful project built for the challenge.', project_url: 'https://example.com/project', proof: 'I used the release prompt in the demo.', teammates: [] };
 
   it('keeps a locked prompt private until launch and accepts edits only before the deadline', async () => {

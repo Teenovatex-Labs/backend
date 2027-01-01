@@ -60,6 +60,7 @@ export const updateHostedEventSchema = z.object({
   slug: z.string().trim().toLowerCase().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'Use letters, numbers and dashes in the link').min(3, 'The link needs at least 3 characters').max(80),
   // Whether to email guests when the time or place changes.
   notify: z.boolean(),
+  confirm_live_conversion: z.boolean(),
 }).partial();
 
 const guardianRule = (v: { is_minor: boolean; email: string; guardian_name?: string; guardian_email?: string }, ctx: z.RefinementCtx) => {
