@@ -1,3 +1,4 @@
+import * as program from "../controllers/hostedEvents/program.js";
 import { Router } from 'express';
 import * as m from '../controllers/hostedEvents/manage.js';
 import * as people from '../controllers/hostedEvents/people.js';
@@ -24,6 +25,8 @@ router.post('/manage/people/message', staff, writeLimiter, validate(schema.messa
 router.delete('/manage/people/:email', staff, people.forgetPerson);
 
 router.get('/manage/:id', door, m.showManaged);
+router.get("/manage/:id/program", host, program.hostProgram);
+router.post("/manage/:id/program", host, writeLimiter, validate(program.hostAction), program.hostProgram);
 router.patch('/manage/:id', host, validate(schema.updateHostedEventSchema), m.updateHosted);
 router.delete('/manage/:id', m.eventAccess('staff'), m.deleteHosted);
 router.post('/manage/:id/duplicate', m.eventAccess('staff'), writeLimiter, m.duplicateHosted);
@@ -67,6 +70,8 @@ router.post('/manage/:id/signatures/:signatureId/void', host, m.voidSignature);
 router.use(['/ticket/:token', '/sign/:token', '/stop/:token'], eventLinkLimiter);
 router.post('/stop/:token', p.stopEmails);
 router.get('/ticket/:token', p.showTicket);
+router.get("/ticket/:token/program", program.ticketProgram);
+router.post("/ticket/:token/program", writeLimiter, validate(program.ticketAction), program.ticketProgram);
 router.post('/ticket/:token/start', writeLimiter, p.startChallenge);
 router.put('/ticket/:token/submission', writeLimiter, validate(schema.submissionSchema), p.saveSubmission);
 router.get('/ticket/:token/qr.png', p.ticketQr);
@@ -79,6 +84,7 @@ router.post('/sign/:token', validate(schema.signSchema), s.sign);
 router.post('/sign/:token/decline', validate(schema.declineSchema), s.declineSigning);
 
 router.get('/', p.listPublic);
+router.get('/calendar/public.ics', p.publicSchedule);
 router.get('/:slug', p.showPublic);
 router.get('/:slug/event.ics', p.publicCalendar);
 router.post('/:slug/register', eventRegisterLimiter, optionalAuth, validate(schema.registerSchema), p.register);

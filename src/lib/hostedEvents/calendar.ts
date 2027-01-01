@@ -24,3 +24,9 @@ const fold = (line: string) => {
 export const calendarFile = (e: Dated, place: string | null, details: string) =>
   ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//TeenovateX Labs//Events//EN', 'METHOD:PUBLISH', 'BEGIN:VEVENT', `UID:${e.id}@events.teenovatex.org`, `DTSTAMP:${utc(e.updated_at)}`, `DTSTART:${utc(e.starts_at)}`, `DTEND:${utc(endOf(e))}`,
     `SUMMARY:${esc(e.title)}`, ...(place ? [`LOCATION:${esc(place)}`] : []), `DESCRIPTION:${esc(details)}`, `URL:${eventPageUrl(e.slug)}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${esc(e.title)}`, 'TRIGGER:-PT2H', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR', ''].map(fold).join('\r\n');
+
+export const collectionCalendar = (items:Dated[]) => [
+  'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//TeenovateX Labs//Public events//EN','METHOD:PUBLISH',
+  ...items.flatMap(e=>calendarFile(e,null,eventPageUrl(e.slug)).split('\r\n').slice(4,-2)),
+  'END:VCALENDAR',''
+].join('\r\n');
