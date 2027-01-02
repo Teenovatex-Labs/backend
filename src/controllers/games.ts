@@ -12,6 +12,7 @@ import type { Game, GameQuestion } from '../lib/games/types.js';
 
 export const joinSchema = z.object({ nickname: z.string().max(100) });
 export const answerSchema = z.object({ question: z.string().max(40), option: z.number().int().min(0).max(9).nullable() });
+export const typingSchema = z.object({ id: z.string().regex(/^[a-z0-9-]{8,40}$/) });
 export const pinSchema = z.object({ pin: z.string().min(1).max(100) });
 export const hostSchema = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['open', 'start', 'close', 'reveal']) }),
@@ -191,9 +192,50 @@ const counts = async (session: GameSession) => {
   return { joined, finished };
 };
 
+// Who is choosing a nickname right now: a random id per phone and when it last typed, never what was typed.
+// Kept in memory because it only matters for a few seconds and the API runs as one process.
+const TYPING_MS = 6000;
+const typing = new Map<string, Map<string, number>>();
+const typingNow = (event: string) => {
+  const seen = typing.get(event);
+  for (const [id, at] of seen ?? []) if (Date.now() - at > TYPING_MS) seen!.delete(id);
+  return seen?.size ?? 0;
+};
+export const isTyping = (req: Request, res: Response) => {
+  const { event } = gameOf(req);
+  typingNow(event);
+  const seen = typing.get(event) ?? new Map<string, number>();
+  typing.set(event, seen);
+  if (seen.has(req.body.id) || seen.size < 500) seen.set(req.body.id, Date.now());
+  res.json({ ok: true });
+};
+
+/** The projector. What it may show depends on the stage: no scores between closing and the reveal. */
 export const board = async (req: Request, res: Response) => {
-  const session = await sessionOf(gameOf(req));
-  res.json({ status: session.status, ...(await counts(session)), top: session.status === 'revealed' ? topThree(await standings(session)) : null });
+  const game = gameOf(req);
+  const session = await sessionOf(game);
+  const { status } = session;
+  const revealed = status === 'revealed';
+  const rows = await prisma.gamePlayer.findMany({ where: { session_id: session.id }, include: { _count: { select: { answers: true } } } });
+  const ranked = rows.filter((p) => p.total_ms > 0).sort(byRank);
+  // A stable key that is not the player's id.
+  const key = (p: GamePlayer) => sha(`board:${p.id}`).slice(0, 10);
+  const line = (p: (typeof rows)[number]) => ({
+    key: key(p), nickname: shownName(p), score: p.score, answered: Math.min(p._count.answers, game.questions.length),
+    finished: !!p.finished_at, thinking: !!p.served_at && !p.finished_at,
+  });
+  const playing = status === 'live';
+  res.json({
+    status, joined: rows.length, finished: rows.filter((p) => p.finished_at).length,
+    total: game.questions.length,
+    typing: status === 'open' || playing ? typingNow(game.event) : 0,
+    thinking: playing ? rows.filter((p) => p.served_at && !p.finished_at).length : 0,
+    answers: playing ? rows.reduce((n, p) => n + Math.min(p._count.answers, game.questions.length), 0) : 0,
+    newest: status === 'open' || playing ? [...rows].sort((a, b) => b.created_at.getTime() - a.created_at.getTime()).filter((p) => !p.hidden).slice(0, 60).map((p) => ({ key: key(p), nickname: p.nickname })) : [],
+    leaders: playing ? ranked.slice(0, 8).map(line) : [],
+    top: revealed ? topThree(ranked) : null,
+    rest: revealed ? ranked.slice(3, 10).map((p) => ({ nickname: shownName(p), score: p.score })) : [],
+  });
 };
 
 // ---- Host ----------------------------------------------------------------------------------------------------

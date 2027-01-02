@@ -11,7 +11,8 @@ Questions, weights and feedback are in `src/content/games/<event>.ts`. They are 
 | `POST /:event/next` | The current question. Starts its clock the first time only |
 | `POST /:event/answer` `{ question, option }` | `option` is the position shown, or null when time ran out. The first answer stands |
 | `GET /:event/result` | Own score, strength and promise. The top three and claim code after the reveal |
-| `GET /:event/board` | Counts, and the top three after the reveal |
+| `POST /:event/typing` `{ id }` | A phone is choosing a nickname. Only a random id is sent, never the text |
+| `GET /:event/board` | The projector: names while joining, the top eight while playing, no scores once closed, then the top three and places 4 to 10 |
 | `POST /:event/host/login` `{ pin }` | Starts a 12-hour host session |
 | `GET`, `POST /:event/host` | Host view and actions: `open`, `start`, `close`, `reveal`, `hide`, `reset`, `clear` |
 

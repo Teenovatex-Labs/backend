@@ -162,10 +162,11 @@ export const gameJoinLimiter = limiter({
   message: { error: 'Too many people joining from this network. Try again in a minute.', code: 'RATE_LIMITED' },
 });
 
-// Counted per device, so one phone cannot use up the room's allowance.
+// Counted per device, so one phone cannot use up the room's allowance. Before joining, a phone has no cookie
+// and the whole hall shares one address, so that count is much higher.
 export const gameAnswerLimiter = limiter({
   windowMs: 60_000,
-  max: 90,
+  max: (req) => (req.headers.cookie ? 90 : 3000),
   keyGenerator: (req) => (req.headers.cookie ? `game:${crypto.createHash('sha256').update(req.headers.cookie).digest('hex')}` : (req.ip ?? 'unknown')),
   message: { error: 'Slow down a little and try again shortly', code: 'RATE_LIMITED' },
 });

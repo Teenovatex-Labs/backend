@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { app } from '../src/app.js';
 import { iwaya } from '../src/content/games/iwaya.js';
 import { prisma } from '../src/db.js';
@@ -7,18 +7,23 @@ import { checkNickname, numbered } from '../src/lib/games/nickname.js';
 import { byRank, mark, shuffled, strengthOf } from '../src/lib/games/rules.js';
 import { resetDb } from './helpers.js';
 
+// One server for the whole file. Given the app, supertest opens one per request, and with 60 players at once
+// those short-lived ports get reused and requests go astray.
+const server = app.listen(0);
+afterAll(() => void server.close());
+
 const base = '/api/v1/games/iwaya';
 const all = [...iwaya.questions, iwaya.promise];
 type Agent = ReturnType<typeof request.agent>;
 
 const hostAgent = async () => {
-  const a = request.agent(app);
+  const a = request.agent(server);
   await a.post(`${base}/host/login`).send({ pin: '1234' }).expect(200);
   return a;
 };
 const act = (h: Agent, body: object) => h.post(`${base}/host`).send(body);
 const joinAs = async (nickname: string) => {
-  const a = request.agent(app);
+  const a = request.agent(server);
   const res = await a.post(`${base}/join`).send({ nickname }).expect(201);
   return { a, nickname: res.body.nickname as string };
 };
@@ -28,7 +33,7 @@ const play = async (a: Agent, pick: (q: (typeof all)[number]) => string | null) 
   const source = all.find((x) => x.id === q.id)!;
   const id = pick(source);
   const option = id === null ? null : q.options.indexOf(source.options.find((o) => o.id === id)!.text);
-  return { q, option, res: await a.post(`${base}/answer`).send({ question: q.id, option }) };
+  return { q, option, res: await a.post(`${base}/answer`).send({ question: q.id, option }).expect(200) };
 };
 
 describe('game rules', () => {
@@ -82,14 +87,14 @@ describe('playing', () => {
   });
 
   it('needs the PIN to host', async () => {
-    await request(app).post(`${base}/host/login`).send({ pin: '9999' }).expect(401);
-    await request(app).get(`${base}/host`).expect(401);
-    await request(app).post(`${base}/host`).send({ action: 'start' }).expect(401);
-    await request(app).get(`${base}/host`).set('Cookie', `tx_host_iwaya=${Date.now() + 9e6}.forged`).expect(401);
+    await request(server).post(`${base}/host/login`).send({ pin: '9999' }).expect(401);
+    await request(server).get(`${base}/host`).expect(401);
+    await request(server).post(`${base}/host`).send({ action: 'start' }).expect(401);
+    await request(server).get(`${base}/host`).set('Cookie', `tx_host_iwaya=${Date.now() + 9e6}.forged`).expect(401);
   });
 
   it('opens, waits, then starts', async () => {
-    await request(app).post(`${base}/join`).send({ nickname: 'Ada' }).expect(409);
+    await request(server).post(`${base}/join`).send({ nickname: 'Ada' }).expect(409);
     await act(host, { action: 'open' }).expect(200);
     const { a } = await joinAs('Ada');
     expect((await a.post(`${base}/next`)).body.code).toBe('NOT_STARTED');
@@ -154,18 +159,43 @@ describe('playing', () => {
       expect(r).toMatchObject({ nickname, score, promise: 'Ask someone for help', board: null });
       expected.push({ nickname, score, full });
     }));
-    expect((await request(app).get(`${base}/board`)).body).toEqual({ status: 'live', joined: 60, finished: 60, top: null });
+    expect((await request(server).get(`${base}/board`)).body).toMatchObject({ status: 'live', joined: 60, finished: 60, answers: 600, thinking: 0, top: null, rest: [] });
     await act(host, { action: 'reveal' }).expect(200);
 
     const rows = await prisma.gamePlayer.findMany({ include: { answers: true } });
     const time = new Map(rows.map((r) => [r.nickname, r.answers.reduce((t, x) => t + x.time_ms, 0)]));
     const want = [...expected].sort((x, y) => y.score - x.score || y.full - x.full || time.get(x.nickname)! - time.get(y.nickname)!);
-    const top = (await request(app).get(`${base}/board`)).body.top;
+    const top = (await request(server).get(`${base}/board`)).body.top;
     expect(top).toEqual(want.slice(0, 3).map(({ nickname, score }) => ({ nickname, score })));
     const view = (await host.get(`${base}/host`)).body;
     expect(new Set(view.winners.map((w: { claim_code: string }) => w.claim_code)).size).toBe(3);
     for (const w of view.winners) expect(w.claim_code).toMatch(/^\d{4}$/);
   }, 60_000);
+
+  it('shows the projector what each stage allows', async () => {
+    const see = async () => (await request(server).get(`${base}/board`).expect(200)).body;
+    await act(host, { action: 'open' });
+    await request(server).post(`${base}/typing`).send({ id: 'phone-12345' }).expect(200);
+    await request(server).post(`${base}/typing`).send({ id: 'phone-12345' }).expect(200);
+    await request(server).post(`${base}/typing`).send({ id: 'Ada' }).expect(400);
+    const ada = await joinAs('Ada');
+    const bola = await joinAs('Bola');
+    expect(await see()).toMatchObject({ status: 'open', typing: 1, newest: [{ nickname: 'Bola' }, { nickname: 'Ada' }], leaders: [] });
+
+    await act(host, { action: 'start' });
+    await play(ada.a, () => 'classmate');
+    await play(bola.a, () => 'textbook');
+    await ada.a.post(`${base}/next`);
+    const live = await see();
+    expect(live).toMatchObject({ thinking: 1, answers: 2, leaders: [{ nickname: 'Bola', score: 100, answered: 1, thinking: false }, { nickname: 'Ada', score: 75, thinking: true }] });
+    const ids = (await prisma.gamePlayer.findMany()).map((p) => p.id);
+    expect(ids.some((id) => JSON.stringify(live).includes(id))).toBe(false);
+
+    await act(host, { action: 'close' });
+    expect(await see()).toMatchObject({ leaders: [], newest: [], top: null, rest: [] });
+    await act(host, { action: 'reveal' });
+    expect((await see()).top).toEqual([{ nickname: 'Bola', score: 100 }, { nickname: 'Ada', score: 75 }]);
+  });
 
   it('closes, hides a name, resets a player and clears everything', async () => {
     await act(host, { action: 'start' });
@@ -181,7 +211,7 @@ describe('playing', () => {
     const id = view.players.find((p: { nickname: string }) => p.nickname === 'Ada').id;
     expect((await ada.a.get(`${base}/result`)).body.board).toMatchObject({ place: 1, of: 2, claim_code: view.winners[0].claim_code });
     await act(host, { action: 'hide', player: id, hidden: true });
-    expect((await request(app).get(`${base}/board`)).body.top[0].nickname).toBe('Name hidden');
+    expect((await request(server).get(`${base}/board`)).body.top[0].nickname).toBe('Name hidden');
     await act(host, { action: 'reset', player: id });
     expect((await ada.a.get(`${base}/me`)).body.player).toBeNull();
     await act(host, { action: 'clear' }).expect(400);

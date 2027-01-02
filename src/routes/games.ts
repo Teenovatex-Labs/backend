@@ -12,6 +12,7 @@ router.use((_req, res, next) => {
 });
 router.get('/:event/me', g.showMe);
 router.post('/:event/join', gameJoinLimiter, validate(g.joinSchema), g.join);
+router.post('/:event/typing', gameAnswerLimiter, validate(g.typingSchema), g.isTyping);
 router.post('/:event/next', gameAnswerLimiter, g.nextQuestion);
 router.post('/:event/answer', gameAnswerLimiter, validate(g.answerSchema), g.answer);
 router.get('/:event/result', g.result);
