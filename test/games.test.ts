@@ -4,7 +4,7 @@ import { app } from '../src/app.js';
 import { iwaya } from '../src/content/games/iwaya.js';
 import { prisma } from '../src/db.js';
 import { checkNickname, numbered } from '../src/lib/games/nickname.js';
-import { byRank, mark, shuffled, strengthOf } from '../src/lib/games/rules.js';
+import { byRank, mark, pointsFor, shuffled, strengthOf } from '../src/lib/games/rules.js';
 import { resetDb } from './helpers.js';
 
 // One server for the whole file. Given the app, supertest opens one per request, and with 60 players at once
@@ -51,11 +51,20 @@ describe('game rules', () => {
     expect(mark(o, 0, 301_000)).toMatchObject({ weight: 0, time_ms: 36_000 });
   });
 
-  it('breaks ties by full-mark answers, then by time', () => {
-    const at = new Date(0);
-    const p = (id: string, score: number, full_marks: number, total_ms: number) => ({ id, score, full_marks, total_ms, created_at: at });
-    const order = [p('slow', 500, 4, 90), p('low', 400, 4, 1), p('fast', 500, 4, 50), p('full', 500, 5, 400)].sort(byRank).map((x) => x.id);
-    expect(order).toEqual(['full', 'fast', 'slow', 'low']);
+  it('pays more for a faster answer, but never more than for a better one', () => {
+    expect([0, 9_000, 18_000, 36_000, 99_000].map((t) => pointsFor(100, t))).toEqual([100, 95, 90, 80, 80]);
+    expect(pointsFor(0, 0)).toBe(0);
+    for (const q of iwaya.questions) {
+      const second = Math.max(...q.options.filter((o) => o.w < 100).map((o) => o.w));
+      expect(pointsFor(100, 36_000), q.id).toBeGreaterThan(pointsFor(second, 0));
+    }
+  });
+
+  it('gives a tie to whoever finished first, even if they joined later or spent longer thinking', () => {
+    const p = (id: string, score: number, finished: number | null, total_ms: number, joined: number) =>
+      ({ id, score, total_ms, finished_at: finished === null ? null : new Date(finished), created_at: new Date(joined) });
+    const order = [p('last', 760, 900, 10, 1), p('still playing', 760, null, 5, 0), p('first', 760, 500, 300, 2), p('best', 761, 999, 360, 3)].sort(byRank).map((x) => x.id);
+    expect(order).toEqual(['best', 'first', 'last', 'still playing']);
   });
 
   it('picks the strength by average, and the earlier group on a tie', () => {
@@ -136,35 +145,40 @@ describe('playing', () => {
     expect(sent.map((r) => r.status)).toEqual(Array(6).fill(200));
     const p = await prisma.gamePlayer.findFirstOrThrow({ include: { answers: true } });
     expect(p.answers).toHaveLength(1);
-    expect(p.score).toBe(p.answers[0]!.weight);
+    expect(p.score).toBe(pointsFor(p.answers[0]!.weight, p.answers[0]!.time_ms));
   });
 
   it('runs a whole round for 60 players and agrees with a separate calculation', async () => {
     await act(host, { action: 'start' });
-    const expected: { nickname: string; score: number; full: number }[] = [];
+    const shown = new Map<string, number>();
+    const weights = new Map<string, number>();
     await Promise.all(Array.from({ length: 60 }, async (_, i) => {
       const { a, nickname } = await joinAs(`Player ${i}`);
-      let score = 0;
-      let full = 0;
+      let weight = 0;
       for (let n = 0; n < 10; n++) {
         await play(a, (q) => {
           const o = (i * 7 + n * 3 + ((i * n) % 5)) % 9 === 8 ? null : q.options[(i * 7 + n * 3 + ((i * n) % 5)) % 4]!;
-          score += o?.w ?? 0;
-          full += o?.w === 100 ? 1 : 0;
+          weight += o?.w ?? 0;
           return o?.id ?? null;
         });
       }
       await play(a, () => 'help');
       const r = (await a.get(`${base}/result`).expect(200)).body;
-      expect(r).toMatchObject({ nickname, score, promise: 'Ask someone for help', board: null });
-      expected.push({ nickname, score, full });
+      expect(r).toMatchObject({ nickname, promise: 'Ask someone for help', board: null });
+      shown.set(nickname, r.score);
+      weights.set(nickname, weight);
     }));
     expect((await request(server).get(`${base}/board`)).body).toMatchObject({ status: 'live', joined: 60, finished: 60, answers: 600, thinking: 0, top: null, rest: [] });
     await act(host, { action: 'reveal' }).expect(200);
 
     const rows = await prisma.gamePlayer.findMany({ include: { answers: true } });
-    const time = new Map(rows.map((r) => [r.nickname, r.answers.reduce((t, x) => t + x.time_ms, 0)]));
-    const want = [...expected].sort((x, y) => y.score - x.score || y.full - x.full || time.get(x.nickname)! - time.get(y.nickname)!);
+    // Worked out again here from the stored answers, without the code under test.
+    const want = rows.map((r) => ({
+      nickname: r.nickname, done: r.finished_at!.getTime(),
+      score: r.answers.reduce((t, x) => t + Math.round((x.weight * (180_000 - x.time_ms)) / 180_000), 0),
+      weight: r.answers.reduce((t, x) => t + x.weight, 0),
+    })).sort((x, y) => y.score - x.score || x.done - y.done);
+    for (const w of want) expect([w.nickname, shown.get(w.nickname), weights.get(w.nickname)]).toEqual([w.nickname, w.score, w.weight]);
     const top = (await request(server).get(`${base}/board`)).body.top;
     expect(top).toEqual(want.slice(0, 3).map(({ nickname, score }) => ({ nickname, score })));
     const view = (await host.get(`${base}/host`)).body;

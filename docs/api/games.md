@@ -16,4 +16,4 @@ Questions, weights and feedback are in `src/content/games/<event>.ts`. They are 
 | `POST /:event/host/login` `{ pin }` | Starts a 12-hour host session |
 | `GET`, `POST /:event/host` | Host view and actions: `open`, `start`, `close`, `reveal`, `hide`, `reset`, `clear`, and `next` `{ to }`, which moves everyone who is behind up to question `to`; what they skipped scores 0 |
 
-Ranking: score, then full-mark answers, then less answering time. An answer may arrive up to five minutes late because of a weak network; it counts, with the full 36 seconds as its time.
+Points: an answer earns its weight, less up to 20% for the time taken. Ranking: score, then whoever submitted the last question first, then less answering time. An answer may arrive up to five minutes late because of a weak network; it counts, with the full 36 seconds as its time.

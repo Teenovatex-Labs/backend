@@ -17,11 +17,18 @@ export const mark = (options: { id: string; w: number }[], position: number | nu
   return { answer_id: picked?.id ?? null, weight: picked?.w ?? 0, time_ms: picked ? Math.min(Math.max(elapsed, 0), TIME_LIMIT_MS) : TIME_LIMIT_MS };
 };
 
-export interface Standing { id: string; score: number; full_marks: number; total_ms: number; created_at: Date }
+/**
+ * What an answer earns: its weight, less up to a fifth for time. The fifth is deliberate. A slow best answer (80)
+ * still beats an instant second-best one (at most 75), so knowing matters more than speed.
+ */
+export const pointsFor = (weight: number, timeMs: number) => Math.round(weight * (1 - 0.2 * (Math.min(timeMs, TIME_LIMIT_MS) / TIME_LIMIT_MS)));
 
-/** Higher score, then more full-mark answers, then less answering time. Joining first settles an exact tie. */
+export interface Standing { id: string; score: number; total_ms: number; finished_at: Date | null; created_at: Date }
+
+const finish = (s: Standing) => s.finished_at?.getTime() ?? Infinity;
+/** Higher score, then whoever submitted their last question first, then less answering time. */
 export const byRank = (a: Standing, b: Standing) =>
-  b.score - a.score || b.full_marks - a.full_marks || a.total_ms - b.total_ms || a.created_at.getTime() - b.created_at.getTime() || (a.id < b.id ? -1 : 1);
+  b.score - a.score || (finish(a) === finish(b) ? 0 : finish(a) - finish(b)) || a.total_ms - b.total_ms || a.created_at.getTime() - b.created_at.getTime() || (a.id < b.id ? -1 : 1);
 
 /** The group with the best average. Groups differ in size, so totals would be unfair. */
 export const strengthOf = (game: Game, answers: { question_id: string; weight: number }[]) => {

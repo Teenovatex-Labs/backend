@@ -7,7 +7,7 @@ import { games } from '../content/games/index.js';
 import { prisma } from '../db.js';
 import { HttpError } from '../lib/errors.js';
 import { checkNickname, nicknameKey, numbered } from '../lib/games/nickname.js';
-import { byRank, mark, shuffled, strengthOf, TIME_LIMIT_MS } from '../lib/games/rules.js';
+import { byRank, mark, pointsFor, shuffled, strengthOf, TIME_LIMIT_MS } from '../lib/games/rules.js';
 import type { Game, GameQuestion } from '../lib/games/types.js';
 
 export const joinSchema = z.object({ nickname: z.string().max(100) });
@@ -153,7 +153,7 @@ export const answer = async (req: Request, res: Response) => {
       prisma.gameAnswer.create({ data: { player_id: player.id, question_id: q.id, ...m } }),
       prisma.gamePlayer.update({
         where: { id: player.id },
-        data: { served_at: null, ...(scored && { score: { increment: m.weight }, full_marks: { increment: m.weight === 100 ? 1 : 0 }, total_ms: { increment: m.time_ms } }), ...(last && { finished_at: new Date() }) },
+        data: { served_at: null, ...(scored && { score: { increment: pointsFor(m.weight, m.time_ms) }, full_marks: { increment: m.weight === 100 ? 1 : 0 }, total_ms: { increment: m.time_ms } }), ...(last && { finished_at: new Date() }) },
       }),
     ]);
   } catch (e) {
