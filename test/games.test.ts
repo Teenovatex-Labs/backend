@@ -46,9 +46,9 @@ describe('game rules', () => {
   it('marks an answer, a timeout and a late arrival', () => {
     const o = iwaya.questions[0]!.options;
     expect(mark(o, 1, 9_000)).toEqual({ answer_id: 'classmate', weight: 75, time_ms: 9_000 });
-    expect(mark(o, null, 9_000)).toEqual({ answer_id: null, weight: 0, time_ms: 45_000 });
-    expect(mark(o, 0, 70_000)).toMatchObject({ weight: 100, time_ms: 45_000 });
-    expect(mark(o, 0, 301_000)).toMatchObject({ weight: 0, time_ms: 45_000 });
+    expect(mark(o, null, 9_000)).toEqual({ answer_id: null, weight: 0, time_ms: 36_000 });
+    expect(mark(o, 0, 70_000)).toMatchObject({ weight: 100, time_ms: 36_000 });
+    expect(mark(o, 0, 301_000)).toMatchObject({ weight: 0, time_ms: 36_000 });
   });
 
   it('breaks ties by full-mark answers, then by time', () => {
@@ -195,6 +195,37 @@ describe('playing', () => {
     expect(await see()).toMatchObject({ leaders: [], newest: [], top: null, rest: [] });
     await act(host, { action: 'reveal' });
     expect((await see()).top).toEqual([{ nickname: 'Bola', score: 100 }, { nickname: 'Ada', score: 75 }]);
+  });
+
+  it('shows the host the question and moves the room on', async () => {
+    await act(host, { action: 'next', to: 2 }).expect(409);
+    await act(host, { action: 'start' });
+    const ada = await joinAs('Ada');
+    const bola = await joinAs('Bola');
+    const cleo = await joinAs('Cleo');
+    await play(ada.a, () => 'textbook');
+    await play(ada.a, () => 'nine');
+    await bola.a.post(`${base}/next`);
+    const view = (await host.get(`${base}/host`)).body;
+    expect(view.question).toMatchObject({ number: 1, total: 10, text: 'What do you do first?', answered: 1 });
+    expect(view.question.options[0]).toEqual({ text: iwaya.questions[0]!.options[0]!.text, count: 1 });
+    expect(JSON.stringify(view)).not.toMatch(/weight|"w"/);
+
+    await act(host, { action: 'next', to: 2 }).expect(200);
+    // Ada was already ahead, so nothing changes for her. The late answer does not replace the skipped one.
+    expect((await ada.a.get(`${base}/me`)).body.player.question).toBe('q3');
+    expect((await bola.a.get(`${base}/me`)).body.player.question).toBe('q2');
+    await bola.a.post(`${base}/answer`).send({ question: 'q1', option: 0 }).expect(200);
+    expect(await prisma.gamePlayer.findFirst({ where: { nickname: 'Bola' } })).toMatchObject({ score: 0, total_ms: 36_000, served_at: null });
+    expect(await prisma.gamePlayer.findFirst({ where: { nickname: 'Ada' } })).toMatchObject({ score: 200, full_marks: 2 });
+    expect((await cleo.a.post(`${base}/next`)).body).toMatchObject({ id: 'q2', limit_ms: 36_000 });
+
+    // Pressing it twice by accident changes nothing more.
+    await act(host, { action: 'next', to: 2 }).expect(200);
+    expect(await prisma.gameAnswer.count()).toBe(4);
+    await act(host, { action: 'next', to: 11 }).expect(200);
+    expect((await request(server).get(`${base}/board`)).body).toMatchObject({ joined: 3, finished: 3 });
+    expect((await bola.a.post(`${base}/next`)).body.id).toBe('q11');
   });
 
   it('closes, hides a name, resets a player and clears everything', async () => {

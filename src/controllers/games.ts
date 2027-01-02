@@ -16,6 +16,8 @@ export const typingSchema = z.object({ id: z.string().regex(/^[a-z0-9-]{8,40}$/)
 export const pinSchema = z.object({ pin: z.string().min(1).max(100) });
 export const hostSchema = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['open', 'start', 'close', 'reveal']) }),
+  // Move everyone who is behind up to this question number. One past the last finishes the questions.
+  z.object({ action: z.literal('next'), to: z.number().int().min(2).max(100) }),
   z.object({ action: z.literal('hide'), player: z.string().uuid(), hidden: z.boolean() }),
   z.object({ action: z.literal('reset'), player: z.string().uuid() }),
   z.object({ action: z.literal('clear'), confirm: z.literal('CLEAR') }),
@@ -71,7 +73,8 @@ export const showMe = async (req: Request, res: Response) => {
   const session = await sessionOf(game);
   const player = await playerOf(req, session);
   const current = player && currentOf(game, await answersOf(player));
-  res.json({ status: session.status, player: player && { nickname: player.nickname, finished: !!player.finished_at, done: !current } });
+  // `question` lets a phone notice that the host has moved the room on.
+  res.json({ status: session.status, player: player && { nickname: player.nickname, finished: !!player.finished_at, done: !current, question: current?.id ?? null } });
 };
 
 export const join = async (req: Request, res: Response) => {
@@ -116,6 +119,7 @@ export const nextQuestion = async (req: Request, res: Response) => {
     id: q.id, number: scored ? game.questions.indexOf(q) + 1 : null, total: game.questions.length,
     chapter: q.chapter, theme: q.theme, picture: q.picture, scene: q.scene, question: q.question,
     options: optionsFor(game, q, player).map((o) => o.text),
+    limit_ms: scored ? TIME_LIMIT_MS : null,
     remaining_ms: scored ? Math.max(0, TIME_LIMIT_MS - (now.getTime() - served.getTime())) : null,
   });
 };
@@ -275,13 +279,43 @@ const giveCodes = async (session: GameSession) => {
 
 const hostView = async (game: Game) => {
   const session = await sessionOf(game);
-  const players = await prisma.gamePlayer.findMany({ where: { session_id: session.id }, include: { _count: { select: { answers: true } } }, orderBy: { created_at: 'desc' } });
+  const players = await prisma.gamePlayer.findMany({ where: { session_id: session.id }, include: { answers: { select: { question_id: true, answer_id: true } } }, orderBy: { created_at: 'desc' } });
+  const scored = new Set(game.questions.map((q) => q.id));
+  const doneBy = (p: (typeof players)[number]) => p.answers.filter((a) => scored.has(a.question_id)).length;
+  // The question most of the room is on: the middle player among those still going.
+  const places = players.filter((p) => !p.finished_at).map(doneBy).sort((a, b) => a - b);
+  const number = session.status === 'live' && places.length ? places[Math.floor((places.length - 1) / 2)]! + 1 : null;
+  const q = number === null ? undefined : game.questions[number - 1];
+  const picks = q && players.flatMap((p) => p.answers.filter((a) => a.question_id === q.id));
+  const question = q && picks ? {
+    number, total: game.questions.length, scene: q.scene, text: q.question, answered: picks.length,
+    options: q.options.map((o) => ({ text: o.text, count: picks.filter((a) => a.answer_id === o.id).length })),
+  } : null;
   const over = session.status === 'ended' || session.status === 'revealed';
   const winners = over ? (await standings(session)).slice(0, 3).map((p) => ({ nickname: p.nickname, score: p.score, claim_code: session.status === 'revealed' ? p.claim_code : null })) : null;
   return {
-    status: session.status, ...(await counts(session)), winners,
-    players: players.map((p) => ({ id: p.id, nickname: p.nickname, hidden: p.hidden, finished: !!p.finished_at, answered: Math.min(p._count.answers, game.questions.length) })),
+    status: session.status, ...(await counts(session)), winners, question,
+    players: players.map((p) => ({ id: p.id, nickname: p.nickname, hidden: p.hidden, finished: !!p.finished_at, answered: doneBy(p) })),
   };
+};
+
+/** Moves everyone who is behind up to question `to`. What they had not answered scores 0, as if time ran out. */
+const moveOn = async (game: Game, session: GameSession, to: number) => {
+  const passed = game.questions.slice(0, to - 1);
+  const players = await prisma.gamePlayer.findMany({ where: { session_id: session.id, finished_at: null }, include: { answers: { select: { question_id: true } } } });
+  for (const p of players) {
+    const has = new Set(p.answers.map((a) => a.question_id));
+    const missed = passed.filter((q) => !has.has(q.id));
+    if (!missed.length) continue;
+    await prisma.$transaction(async (tx) => {
+      // An answer that lands at the same moment keeps its place: duplicates are skipped and not charged for.
+      const { count } = await tx.gameAnswer.createMany({ data: missed.map((q) => ({ player_id: p.id, question_id: q.id, answer_id: null, weight: 0, time_ms: TIME_LIMIT_MS })), skipDuplicates: true });
+      await tx.gamePlayer.update({
+        where: { id: p.id },
+        data: { total_ms: { increment: count * TIME_LIMIT_MS }, ...(count && { served_at: null }), ...(passed.length === game.questions.length && { finished_at: new Date() }) },
+      });
+    });
+  }
 };
 
 export const showHost = async (req: Request, res: Response) => void res.json(await hostView(gameOf(req)));
@@ -300,6 +334,10 @@ export const hostAction = async (req: Request, res: Response) => {
     const ended = await set({ status: 'ended', ended_at: session.ended_at ?? new Date() });
     await giveCodes(ended);
     await set({ status: 'revealed' });
+  }
+  if (b.action === 'next') {
+    needLive(session);
+    await moveOn(game, session, b.to);
   }
   if (b.action === 'hide') await prisma.gamePlayer.updateMany({ where: mine, data: { hidden: b.hidden } });
   if (b.action === 'reset') {

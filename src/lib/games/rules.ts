@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import type { Game, GameQuestion } from './types.js';
 
-export const TIME_LIMIT_MS = 45_000;
-/** An answer chosen in time may arrive late on a weak network. It still counts, with the full 45 seconds as its time. */
+export const TIME_LIMIT_MS = 36_000;
+/** An answer chosen in time may arrive late on a weak network. It still counts, with the full time limit as its time. */
 export const LATE_ARRIVAL_MS = 5 * 60_000;
 
 const sha = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
