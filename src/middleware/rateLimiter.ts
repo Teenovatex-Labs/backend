@@ -148,3 +148,32 @@ export const eventPlatformLimiter = limiter({
   max: 1000,
   message: { error: 'Too many requests', code: 'RATE_LIMITED' },
 });
+
+// Live quizzes (/games). A whole hall plays from one Wi-Fi address and every phone checks in every few seconds.
+export const gameLimiter = limiter({
+  windowMs: 60_000,
+  max: 8000,
+  message: { error: 'Too many requests', code: 'RATE_LIMITED' },
+});
+
+export const gameJoinLimiter = limiter({
+  windowMs: 10 * 60_000,
+  max: 400,
+  message: { error: 'Too many people joining from this network. Try again in a minute.', code: 'RATE_LIMITED' },
+});
+
+// Counted per device, so one phone cannot use up the room's allowance.
+export const gameAnswerLimiter = limiter({
+  windowMs: 60_000,
+  max: 90,
+  keyGenerator: (req) => (req.headers.cookie ? `game:${crypto.createHash('sha256').update(req.headers.cookie).digest('hex')}` : (req.ip ?? 'unknown')),
+  message: { error: 'Slow down a little and try again shortly', code: 'RATE_LIMITED' },
+});
+
+// Only wrong PINs count. The host shares the hall's network with the players, so this leaves room for their guesses.
+export const gamePinLimiter = limiter({
+  windowMs: 15 * 60_000,
+  max: 30,
+  skipSuccessfulRequests: true,
+  message: { error: 'Too many wrong PINs. Wait 15 minutes, or try from another network.', code: 'RATE_LIMITED' },
+});

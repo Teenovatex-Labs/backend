@@ -1,0 +1,59 @@
+// Live event quizzes (teenovatex.org/games). Players have no account: only a nickname and a random device token.
+
+enum GameStatus {
+  closed
+  open
+  live
+  ended
+  revealed
+}
+
+model GameSession {
+  id         String       @id @default(uuid())
+  event      String       @unique
+  status     GameStatus   @default(closed)
+  started_at DateTime?
+  ended_at   DateTime?
+  created_at DateTime     @default(now())
+  players    GamePlayer[]
+
+  @@map("game_sessions")
+}
+
+model GamePlayer {
+  id           String       @id @default(uuid())
+  session_id   String
+  session      GameSession  @relation(fields: [session_id], references: [id], onDelete: Cascade)
+  nickname     String
+  // Lower-case copy, so "Ada" and "ada" cannot both be taken.
+  nickname_key String
+  token_hash   String       @unique
+  // When the current question was sent. Empty between questions.
+  served_at    DateTime?
+  finished_at  DateTime?
+  score        Int          @default(0)
+  full_marks   Int          @default(0)
+  total_ms     Int          @default(0)
+  hidden       Boolean      @default(false)
+  claim_code   String?
+  created_at   DateTime     @default(now())
+  answers      GameAnswer[]
+
+  @@unique([session_id, nickname_key])
+  @@map("game_players")
+}
+
+model GameAnswer {
+  player_id   String
+  player      GamePlayer @relation(fields: [player_id], references: [id], onDelete: Cascade)
+  question_id String
+  // Empty when time ran out.
+  answer_id   String?
+  weight      Int
+  time_ms     Int
+  created_at  DateTime   @default(now())
+
+  // One answer per question per player, whatever the browser sends.
+  @@id([player_id, question_id])
+  @@map("game_answers")
+}

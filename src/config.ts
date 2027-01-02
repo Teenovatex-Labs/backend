@@ -44,6 +44,8 @@ const buildSchema = (isProduction: boolean) => {
       GMAIL_APP_PASSWORD: z.string().optional(),
       // Event emails per rolling 24 hours; the rest wait in the queue. Gmail allows about 500.
       EVENT_EMAIL_DAILY_LIMIT: z.coerce.number().int().positive().default(400),
+      // Opens the host controls of live quizzes (/games).
+      GAMES_HOST_PIN: z.string().trim().min(4).catch('1234'),
       GOOGLE_CLIENT_ID: z.string().optional(),
       RESEND_API_KEY: z.string().optional(),
       RESEND_FROM: z.string().default('TeenovateX Labs <onboarding@resend.dev>'),
@@ -124,6 +126,7 @@ export const parseConfig = (env: NodeJS.ProcessEnv) => {
     apiUrl: c.API_URL.replace(/\/$/, ''),
     adminUrl: c.ADMIN_URL.replace(/\/$/, ''),
     eventMail: { gmailUser: c.GMAIL_USER, gmailPassword: c.GMAIL_APP_PASSWORD?.replace(/\s/g, ''), dailyLimit: c.EVENT_EMAIL_DAILY_LIMIT },
+    gamesHostPin: c.GAMES_HOST_PIN,
     googleClientId: c.GOOGLE_CLIENT_ID,
     resend: { apiKey: c.RESEND_API_KEY, from: c.RESEND_FROM },
     contactTo: c.CONTACT_TO,
