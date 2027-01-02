@@ -1,8 +1,8 @@
 import type { Response } from 'express';
+import { prisma } from '../db.js';
 import { getPartnerMetrics } from '../lib/partnerMetrics.js';
 import type { AuthRequest } from '../middleware/auth.js';
 import { partnerImpactResponseSchema } from '../schemas/partner.js';
-import { prisma } from '../db.js';
 
 const showcaseSelect = {
   slug: true,

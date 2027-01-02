@@ -19,7 +19,6 @@ const ADMIN_EXTRA: Permission[] = [
   'users.set_role', 'settings.manage', 'applications.review', 'applications.window', 'membership.manage',
   'points.manage', 'badges.manage', 'badges.award', 'challenges.manage', 'challenges.judge', 'pairing.manage', 'access.manage', 'partner.read', 'tutor.classes.manage',
 ];
-
 describe('can(role, permission)', () => {
   const roles: Role[] = ['member', 'mentor', 'moderator', 'admin', 'tutor', 'partner'];
   const all = [...STAFF, ...ADMIN_EXTRA];

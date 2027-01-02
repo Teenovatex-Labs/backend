@@ -15,6 +15,32 @@ export const partnerViewsQuerySchema = z
   })
   .strict();
 
+const partnerInquiryKindSchema = z.enum(['grant', 'sponsorship', 'investment', 'other']);
+const partnerInquiryStatusSchema = z.enum(['new', 'contacted', 'closed']);
+
+export const createPartnerInquirySchema = z
+  .object({
+    kind: partnerInquiryKindSchema,
+    message: z.string().trim().min(10).max(2000),
+    intended_amount_usd: z
+      .union([z.string().trim().min(1).max(80), z.number().finite().nonnegative()])
+      .transform(String)
+      .optional(),
+  })
+  .strict();
+
+export const listPartnerInquiriesQuerySchema = z
+  .object({
+    status: partnerInquiryStatusSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    cursor: z.string().uuid().optional(),
+  })
+  .strict();
+
+export const updatePartnerInquirySchema = z
+  .object({ status: partnerInquiryStatusSchema })
+  .strict();
+
 const metricsSchema = z
   .object({
     members_joined: z.number().int().nonnegative(),

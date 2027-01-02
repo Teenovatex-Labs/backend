@@ -220,7 +220,6 @@ describe('partner impact', () => {
     expect(await prisma.auditLog.count({ where: { action: 'partner.view', actor_id: partner.user.id } })).toBe(1);
   });
 });
-
 describe('partner showcase', () => {
   it('returns only opted-in visible projects through a privacy-safe projection', async () => {
     const partner = await makeApprovedPartner();
