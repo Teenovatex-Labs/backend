@@ -57,6 +57,7 @@ enum EventMailStatus {
 }
 
 model HostedEvent {
+  slots ProgramSlot[]
   id                 String            @id @default(uuid())
   slug               String            @unique
   title              String
@@ -136,6 +137,8 @@ model EventOrganizer {
 }
 
 model EventGuest {
+  bookings SlotBooking[]
+  journal BuilderJournal?
   id              String           @id @default(uuid())
   event_id        String
   user_id         String?
@@ -172,6 +175,7 @@ model EventGuest {
 }
 
 model ChallengeSubmission {
+  votes PanelVote[]
   id          String   @id @default(uuid())
   guest_id    String   @unique
   event_id    String
@@ -314,4 +318,53 @@ model EventOptOut {
   created_at DateTime @default(now())
 
   @@map("event_opt_outs")
+}
+
+model ProgramSlot {
+  id String @id @default(uuid())
+  event_id String
+  event HostedEvent @relation(fields:[event_id],references:[id],onDelete:Cascade)
+  title String
+  kind String
+  starts_at DateTime
+  ends_at DateTime
+  capacity Int
+  bookings SlotBooking[]
+  @@index([event_id,starts_at])
+  @@map("program_slots")
+}
+
+model SlotBooking {
+  slot_id String
+  slot ProgramSlot @relation(fields:[slot_id],references:[id],onDelete:Cascade)
+  guest_id String
+  guest EventGuest @relation(fields:[guest_id],references:[id],onDelete:Cascade)
+  @@id([slot_id,guest_id])
+  @@index([guest_id])
+  @@map("slot_bookings")
+}
+
+model BuilderJournal {
+  guest_id String @id
+  guest EventGuest @relation(fields:[guest_id],references:[id],onDelete:Cascade)
+  attempt String
+  turning_point String
+  fallback String
+  help String
+  reply String @default("")
+  mentor String?
+  updated_at DateTime @updatedAt
+  @@map("builder_journals")
+}
+
+model PanelVote {
+  submission_id String
+  submission ChallengeSubmission @relation(fields:[submission_id],references:[id],onDelete:Cascade)
+  version DateTime
+  judge String
+  ratings Int[]
+  recused Boolean
+  created_at DateTime @default(now())
+  @@id([submission_id,version,judge])
+  @@map("panel_votes")
 }

@@ -519,3 +519,62 @@ describe('people', () => {
     expect(await one('came')).toBeUndefined();
   });
 });
+
+describe('program operations',()=>{
+  it('serializes reservations and keeps the roster private',async()=>{
+    const admin=await makeUser({role:'admin'});
+    const e=await makeEvent();
+    const url=API+'/manage/'+e.id+'/program';
+    const slot={title:'Help desk',kind:'mentoring',starts_at:at(1),ends_at:at(2),capacity:1};
+    const schedule=await request(app).post(url).set(admin.auth).send({action:'schedule',slots:[slot]});
+    expect(schedule.status).toBe(200);
+    const id=schedule.body.slots[0].id;
+    const paths=await Promise.all(['one','two'].map(async name=>{
+      await register(e.slug,adult(name));
+      return API+'/ticket/'+makeToken('ticket',(await guest(name+'@example.com')).id)+'/program';
+    }));
+    const reserve=(path:string,join=true)=>request(app).post(path).send({action:'book',id,join});
+    const responses=await Promise.all(paths.map(p=>reserve(p)));
+    expect(responses.map(r=>r.status).sort()).toEqual([200,409]);
+    const winner=responses.findIndex(r=>r.status===200);
+    expect(responses[winner].body.slots[0].bookings).toBeUndefined();
+    expect((await reserve(paths[winner])).status).toBe(200);
+    expect((await request(app).post(url).set(admin.auth).send({action:'remove',id})).status).toBe(409);
+    await reserve(paths[winner],false);
+    expect((await reserve(paths[1-winner])).status).toBe(200);
+  });
+  it('keeps mentoring separate from scoring and locks each submission version', async()=>{
+    const admin=await makeUser({role:'admin'});
+    const other=await makeUser({role:'admin'});
+    const e=await makeEvent({kind:'challenge',starts_at:at(-1),submission_deadline:at(5),launch_locked:false});
+    await register(e.slug,adult('builder'));
+    const g=await guest('builder@example.com');
+    const url=API+'/ticket/'+makeToken('ticket',g.id)+'/program';
+    const manage=API+'/manage/'+e.id+'/program';
+    const body={action:'journal',attempt:'First demo',turning_point:'',fallback:'',help:'Design',version:null};
+    const saved=await request(app).post(url).send(body);
+    expect(saved.status).toBe(200);
+    expect((await request(app).post(url).send(body)).status).toBe(409);
+    expect((await request(app).post(manage).set(admin.auth).send({action:'respond',id:g.id,version:saved.body.journal.updated_at,reply:'Try less text.'})).status).toBe(200);
+    const entry=await prisma.challengeSubmission.create({data:{event_id:e.id,guest_id:g.id,title:'Test',description:'Test entry',proof:'Notes',project_url:'https://example.org',teammates:[]}});
+    const vote={action:'vote',id:entry.id,version:entry.updated_at,ratings:[5,4,3]};
+    const cast=(auth:Auth)=>request(app).post(manage).set(auth).send(vote);
+    expect((await cast(admin.auth)).status).toBe(409);
+    expect((await cast(other.auth)).status).toBe(200);
+    expect((await cast(other.auth)).status).toBe(409);
+    expect((await request(app).get(manage).set(admin.auth)).body.entries[0].ratings).toEqual([]);
+    await prisma.challengeSubmission.update({where:{id:entry.id},data:{title:'Edited'}});
+    expect((await request(app).get(manage).set(other.auth)).body.entries[0].mine).toBeNull();
+  });
+});
+
+it('publishes only listed global dates without venue or ticket details',async()=>{
+  await makeEvent({listed:true,title:'Public date'});
+  await makeEvent({listed:false,title:'Secret date'});
+  await makeEvent({listed:true,audience:'teenovators',title:'Private date'});
+  const feed=await request(app).get(API+'/calendar/public.ics');
+  expect(feed.status).toBe(200);
+  expect(feed.text).toContain('SUMMARY:Public date');
+  expect(feed.text).not.toMatch(/Private date|Secret date|Secret Road|ticket\//);
+  expect(feed.text).toContain('END:VEVENT');
+});

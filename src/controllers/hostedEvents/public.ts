@@ -5,7 +5,7 @@ import type { EventGuest, HostedEvent } from '@prisma/client';
 import { prisma } from '../../db.js';
 import { HttpError } from '../../lib/errors.js';
 import { announceStatus, isOver, landingStatus, lockEvent, promoteWaitlist, statusMail } from '../../lib/hostedEvents/guests.js';
-import { calendarFile } from '../../lib/hostedEvents/calendar.js';
+import { calendarFile, collectionCalendar } from '../../lib/hostedEvents/calendar.js';
 import { eventPageUrl, makeToken, newGuestCode, readStop, readToken, ticketUrl } from '../../lib/hostedEvents/links.js';
 import { queueMail } from '../../lib/hostedEvents/mail.js';
 import type { AuthRequest } from '../../middleware/auth.js';
@@ -210,6 +210,7 @@ export const replyTicket = async (req: Request, res: Response): Promise<void> =>
     }
     if (now.checked_in_at) throw new HttpError(409, 'ALREADY_IN', 'You are already checked in.');
     if (now.status === 'cancelled' || now.status === 'declined') return { changed: null, promoted: [] as EventGuest[] };
+    await tx.slotBooking.deleteMany({where:{guest_id:g.id,slot:{starts_at:{gt:new Date()}}}});
     const out = await tx.eventGuest.update({ where: { id: g.id }, data: { status: 'cancelled' } });
     return { changed: out, promoted: await promoteWaitlist(tx, e) };
   });
@@ -232,3 +233,14 @@ export const stopEmails = async (req: Request, res: Response): Promise<void> => 
   await prisma.eventOptOut.upsert({ where: { email }, create: { email }, update: {} });
   res.json({ ok: true });
 };
+
+export async function publicSchedule(req:Request,res:Response) {
+  const kind=req.query.kind;
+  const items=await prisma.hostedEvent.findMany({
+    where:{listed:true,status:'published',audience:'global',...(kind==='event'||kind==='challenge'?{kind}:{}),
+      OR:[{starts_at:{gte:new Date()}},{ends_at:{gte:new Date()}}]},
+    select:{id:true,slug:true,title:true,starts_at:true,ends_at:true,updated_at:true},
+    orderBy:{starts_at:'asc'},take:250
+  });
+  res.type('text/calendar').set('Content-Disposition','inline; filename="teenovatex.ics"').send(collectionCalendar(items));
+}

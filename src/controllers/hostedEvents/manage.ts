@@ -345,6 +345,7 @@ export const setGuestStatus = async (req: EventRequest, res: Response): Promise<
       if (rows.some((g) => !allowed.has(g.email.toLowerCase()))) throw new HttpError(403, 'TEENOVATORS_ONLY', 'Only active Teenovators can be given a place at this event.');
     }
 
+    if (status !== "approved") await tx.slotBooking.deleteMany({where:{guest_id:{in:rows.map(r=>r.id)},slot:{starts_at:{gt:new Date()}}}});
     await tx.eventGuest.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { status, ...(status !== 'approved' && { checked_in_at: null, checked_in_by: null }) } });
     // Moving someone to the waitlist must not bring them straight back in.
     const promoted: EventGuest[] = status === 'waitlisted' ? [] : await promoteWaitlist(tx, e);
